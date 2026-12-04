@@ -1,0 +1,20 @@
+{
+ "note": "Đợt 013, agent 4: hiệu ứng của 6 kiểu đòn mới của quái thường và thú (chui đất, phun, gầm, húc, vồ, gọi bầy). Vẽ cỡ nhỏ, phát với scale ~1, tô màu nguyên tố lúc chạy (id@frost…). budget = triệu điểm ảnh tối đa của một ảnh. Đợt 014, agent M: thêm 8 hiệu ứng cho đòn của 14 loài mới và 14 biến thể (điện, lốc cát, phấn hoa, vệt dung nham, nổ gai, chém pha lê, tự bùng, sóng cực quang).",
+ "fx": [
+  {"id": "astral-monsters/burrow-warn", "budget": 1.2},
+  {"id": "astral-monsters/burrow-burst", "budget": 1.2},
+  {"id": "astral-monsters/spit-splat", "budget": 1.2},
+  {"id": "astral-monsters/roar-wave", "budget": 1.2},
+  {"id": "astral-monsters/charge-dust", "budget": 1.2},
+  {"id": "astral-monsters/grab-claws", "budget": 1.2},
+  {"id": "astral-monsters/summon-sigil", "budget": 1.2},
+  {"id": "astral-monsters/volt-line", "budget": 1.2},
+  {"id": "astral-monsters/sand-vortex", "budget": 1.2},
+  {"id": "astral-monsters/pollen-puff", "budget": 1.2},
+  {"id": "astral-monsters/lava-trail", "budget": 1.2},
+  {"id": "astral-monsters/spike-burst", "budget": 1.2},
+  {"id": "astral-monsters/crystal-slash", "budget": 1.2},
+  {"id": "astral-monsters/self-burst", "budget": 1.2},
+  {"id": "astral-monsters/aurora-wave", "budget": 1.2}
+ ]
+}

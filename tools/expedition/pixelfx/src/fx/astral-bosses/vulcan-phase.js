@@ -1,0 +1,17 @@
+import { taper, stage, warn, cut, grow, spread, gather, flash, burst, scraps, roll, shock, rise, crackWeb, drawCracks, pool, stain, column, ray, hoop, around, stroke, orbit, streamer, scrap, tube, bez, tipOf, arcLine, crystal, clamp, ease, smooth, lerp, rand, noise, fbm, fract, fit, hex, mix, PI, TAU, WHITE, P } from "./_kit.js";
+import { LAVA, IRON, SLAG, ROCK, hammer, gear, slag, flame, chain, melt } from "./_vulcan.js";
+export const { meta, create } = stage({
+  name: "Vulcan awakening", desc: "The floor opens like a furnace door; iron ribs rise round the titan, the bellows roar, and the shell is blown off in a column of fire.",
+  size: [384, 368], origin: [192, 324], duration: 2.6, hit: 1.75, options: { palette: LAVA, accent: IRON, seed: 112 },
+}, (k) => {
+  const C = k.C, A = k.A, R = k.R, HIT = 1.75, SMOKE = hex("#4a3a3a");
+  const web = crackWeb(R, 15, 186, 0.2, 2);
+  k.back(0, 2.5, (p, u, t) => { const h = t < HIT ? 0.3 + 0.7 * t / HIT : clamp(1.1 - (t - HIT) / 0.7); drawCracks(p, web, ease.outCubic(clamp(t / 0.6)), h, 1 - smooth(2.0, 2.5, t), C, { glow: 10 }); pool(p, 0, 2, 190, 44, C[4], h); const o = ease.outCubic(clamp((t - 0.1) / 0.5)) * (1 - smooth(1.9, 2.3, t)); p.shade(-110 * o, -22 * o, 110 * o, 26 * o, (x, y, q) => { const d = Math.hypot(x / (110 * o), (y - 2) / (24 * o)); if (d > 1) return; const n = fbm(x * 0.05 + t, y * 0.1 - t * 2); q.a = 1; q.c = d > 0.93 ? A[4] : d > 0.86 ? A[1] : n > 0.54 ? WHITE : n > 0.46 ? C[6] : n > 0.38 ? C[5] : C[4]; q.l = C[4]; q.k = 0.2; }); });
+  const rib = (p, i, t, back) => { const s = i % 2 ? 1 : -1, d = (i >> 1) * 0.1, g = ease.outCubic(clamp((t - 0.35 - d) / 0.5)), f = 1; if (g <= 0) return; const x = s * (120 - (i >> 1) * 26), pts = bez(x, 8, x * 1.4, -120, x * 0.9, -250, x * 0.12, -276 + (i >> 1) * 18, 40); tube(p, pts, (q) => 13 - q * 7, A.slice(0, 6), { to: g, a: f, hot: t > HIT - 0.04 ? 1 : 0, mark: (q, v, idx, n) => (Math.abs(fract(n * 0.12) - 0.5) < 0.1 ? (t > 1 ? 5 : 1) : idx) }); for (let j = 4; j < 40 * g; j += 8) { const [px, py] = pts[j]; p.circle(px, py, 3.4, mix(A[5], C[6], clamp((t - 0.8) / 0.8))); p.glow(px, py, 14, C[4], 0.6 * clamp((t - 0.8) / 0.8)); } };
+  k.back(0.3, HIT + 0.01, (p, u, t) => { for (let i = 4; i < 8; i++) rib(p, i, t, true); }); k.front(0.3, HIT + 0.01, (p, u, t) => { for (let i = 0; i < 4; i++) rib(p, i, t, false); });
+  k.back(0.6, HIT + 0.1, (p, u, t) => { for (let i = -3; i <= 3; i++) flame(p, i * 26, 6, (60 + 150 * u) * (1 - Math.abs(i) * 0.14) * (0.8 + 0.2 * Math.sin(t * 9)), 16, t, C, 1, i + 4); });
+  rise(k, 0, 2.2, 160, { w: 110, h: 10, v: [90, 300], cols: [C[5], C[6]], life: [0.5, 1] });
+  k.front(HIT, 2.4, (p, u, t) => { const f = 1 - smooth(0.3, 0.62, t - HIT); column(p, 0, -330, 4, 92 * f, C, f, t, { taper: 0.2 }); for (let i = -6; i <= 6; i++) flame(p, i * 27, 8, (220 - Math.abs(i) * 24) * f, 20 * f + 1, t, C, f, i + 9); }); k.front(HIT, HIT + 0.45, (p, u) => p.glowRing(0, -140, 190 * ease.outCubic(u), 30, C[5], 0.9 * (1 - u)));
+  scraps(k, HIT, "shard", 0, -140, { n: 60, spread: PI, v: [100, 400], s: [6, 14], c: ["#1c191f", "#4b444c", "#948a8c", "#ffb438"], g: 0.7, jx: 70, jy: 110, life: [0.5, 0.82] });
+  flash(k, HIT, 0, -60, 103); shock(k, HIT, { x: 0, r: 188, dur: 0.5, th: 12, sy: 0.22, light: 0.9 }); burst(k, HIT, 0, -60, { n: 100, v: [120, 440], spread: 1.3, jx: 20 }); scraps(k, HIT, "rock", 0, -8, { n: 50, v: [100, 400], spread: 1.2, s: [3, 8], c: ROCK, g: 0.9, jx: 30, life: [0.6, 0.95] }); roll(k, HIT, 0, { n: 50, col: SMOKE, v: [60, 210] });
+});

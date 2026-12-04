@@ -6,33 +6,27 @@ ASSETS = (
     "lily-pads", "fallen-log", "cascade",
 )
 
-# Coordinates are tile centers. Bridges mark the three existing guarded crossings.
+# Toạ độ là tâm ô. "stone-bridge" đánh dấu đầu tây của cầu đá có Gác Cổng.
 PLACEMENTS = {
-    "stone-bridge": [(29, 12), (62, 12), (94, 12)],
-    "wooden-landing": [(26, 17), (45, 34), (79, 41), (107, 20)],
-    "tall-grass": [(5, 10), (6, 13), (10, 11), (11, 13), (14, 9), (20, 13), (22, 31), (18, 44),
-                   (31, 15), (38, 22), (49, 20), (51, 26), (48, 46), (52, 64), (64, 25), (70, 30),
-                   (72, 38), (73, 53), (80, 55), (86, 63), (100, 11), (106, 44), (109, 46), (106, 70)],
-    "reeds": [(7, 8), (12, 6), (10, 29), (16, 40), (20, 48), (36, 28), (45, 36), (42, 38),
-              (53, 55), (69, 33), (77, 45), (83, 48), (82, 55), (102, 14), (106, 20), (111, 61)],
-    "river-stones": [(7, 7), (8, 8), (11, 8), (27, 8), (35, 27), (42, 37), (68, 32), (77, 54),
-                     (104, 16), (106, 19), (110, 60)],
-    "ruin-wall": [(16, 26), (39, 38), (72, 46), (91, 39), (107, 25), (117, 63)],
-    "lily-pads": [(8, 5), (10, 6), (9, 35), (14, 41), (39, 30), (40, 35), (70, 35), (84, 48),
-                  (82, 49), (105, 17), (102, 19)],
-    "fallen-log": [(5, 8), (12, 7), (16, 16), (9, 49), (35, 26), (45, 25), (76, 28), (87, 42), (109, 30)],
-    "cascade": [(28, 8), (62, 24), (104, 13)],
+    "stone-bridge": [(40, 49)],
+    "wooden-landing": [(34, 59), (14, 32), (79, 62), (100, 63)],
+    "tall-grass": [(22, 43), (31, 44), (47, 55), (66, 54), (56, 24), (70, 18), (88, 57), (99, 53), (108, 66), (92, 31), (110, 27), (25, 12)],
+    "reeds": [(9, 33), (15, 31), (37, 36), (45, 26), (43, 44), (88, 56), (90, 54), (98, 57), (99, 65), (108, 62), (80, 65), (88, 67),
+              (74, 60), (92, 69), (101, 70), (73, 64)],
+    "river-stones": [(11, 27), (42, 24), (38, 33), (43, 40), (41, 57), (44, 68), (52, 8), (84, 63)],
+    "ruin-wall": [],
+    "lily-pads": [(8, 29), (11, 30), (45, 17), (47, 18), (94, 55), (96, 56), (103, 64), (81, 67), (97, 69), (76, 62), (50, 13)],
+    "fallen-log": [(33, 42), (47, 34), (72, 46), (106, 25), (68, 58), (28, 29)],
+    "cascade": [(55, 4)],
 }
 
 
 def position_for(kind, x, y, width, height, grid, reserved):
     if kind == "stone-bridge":
-        if grid[y * width + x] != 7:
-            raise ValueError(f"Missing guarded crossing at {x},{y}")
         return x, y
 
     allowed = {"lily-pads": {5}, "cascade": {5}, "ruin-wall": {4},
-               "reeds": {1, 2, 3, 5}, "river-stones": {1, 2, 4, 5}}.get(kind, {1, 2, 3})
+               "reeds": {1, 2, 5}, "river-stones": {1, 2, 5}}.get(kind, {1, 2})
     shore = kind in {"wooden-landing", "reeds"}
     candidates = []
     for py in range(max(2, y - 14), min(height - 2, y + 15)):
@@ -49,13 +43,15 @@ def position_for(kind, x, y, width, height, grid, reserved):
     return px, py
 
 
-def add_meadow_landscape(tiled):
-    # Replace our layer in a re-export while respecting IDs belonging to other Tiled layers.
+def add_meadow_landscape(tiled, previous=None):
+    # Thay lớp của mình khi xuất lại, giữ mã số của các lớp Tiled khác.
     layers = tiled["layers"]
-    existing = next((layer for layer in layers if layer["name"] == "landscape"), None)
+    existing = next((layer for layer in layers if layer["name"] == "landscape"), previous)
     if existing is None:
-        existing = {"id": tiled["nextlayerid"], "name": "landscape", "type": "objectgroup",
-                    "visible": True, "opacity": 1, "objects": []}
+        existing = {"name": "landscape", "type": "objectgroup", "visible": True, "opacity": 1, "objects": []}
+    if existing not in layers:
+        existing["id"] = tiled["nextlayerid"]
+        existing["objects"] = []
         layers.append(existing)
         tiled["nextlayerid"] += 1
 
@@ -64,13 +60,16 @@ def add_meadow_landscape(tiled):
     grid = layers[0]["data"]
     tile_w, tile_h = tiled["tilewidth"], tiled["tileheight"]
     reserved = {(int(obj["x"] // tile_w), int(obj["y"] // tile_h))
-                for layer in layers if layer["name"] in {"landmarks", "traversal"}
+                for layer in layers if layer["name"] in {"landmarks", "traversal", "occluders"}
                 for obj in layer["objects"]}
     objects = []
+    # PLACEMENTS ghi theo lưới cũ 120×76; đợt 013 giãn bản đồ nên đổi sang ô mới (ô giữa vùng ô cũ)
+    sx, sy = width / 120, height / 76
     for kind, points in PLACEMENTS.items():
         for x, y in points:
             name = f"{kind}-{x}-{y}"
-            position = position_for(kind, x, y, width, height, grid, reserved)
+            nx, ny = int((x + .5) * sx), int((y + .5) * sy)
+            position = position_for(kind, nx, ny, width, height, grid, reserved)
             if position is None:
                 continue
             reserved.add(position)

@@ -1,0 +1,13 @@
+import { taper, stage, warn, cut, grow, spread, gather, flash, burst, scraps, roll, shock, rise, crackWeb, drawCracks, pool, stain, column, ray, hoop, around, stroke, orbit, streamer, scrap, tube, bez, tipOf, arcLine, clamp, ease, smooth, lerp, rand, noise, fbm, fract, fit, hex, mix, PI, TAU, WHITE, P } from "./_kit.js";
+import { NIGHT, ROSE, MOON, WING, web, moon, needle, leg } from "./_nocturne.js";
+export const { meta, create } = stage({
+  name: "Nocturne eclipse storm", desc: "The moon goes black, its ring burns magenta, and a storm of crescents spins out of it over the whole field.",
+  size: [384, 304], origin: [192, 256], duration: 1.8, hit: 0.65, options: { palette: NIGHT, accent: ROSE, seed: 127 },
+}, (k) => {
+  const C = k.C, A = k.A, R = k.R, HIT = 0.65, M = fit(MOON, 8);
+  k.back(0, 1.7, (p, u, t) => { const a = clamp(t / 0.15) * (1 - smooth(1.35, 1.7, t)), g = ease.outBack(clamp(t / 0.4), 1.3); for (let i = 0; i < 28; i++) { const q = (i / 28) * TAU + t * 0.8, L = (52 + 11 * (i % 3) + 5 * Math.sin(t * 12 + i)) * g; taper(p, Math.cos(q) * 40 * g, -176 + Math.sin(q) * 40 * g, Math.cos(q) * L, -176 + Math.sin(q) * L, 9, (v) => (v < 0.4 ? A[5] : A[3]), a * (t > HIT ? 1 : 0.7)); } p.circle(0, -176, 43 * g, A[6], a); moon(p, 0, -176, 40 * g, 1, 0, M, a * (1 - smooth(0.2, 0.5, t)), 0.2); p.circle(lerp(90, 0, smooth(0.1, 0.5, t)), -176, 40 * g, hex("#0c0618"), a * smooth(0.1, 0.3, t)); p.glowRing(0, -176, 48 * g, 26, A[4], 0.7 * a); pool(p, 0, 2, 190, 42, A[3], 0.6 * a); });
+  const L = Array.from({ length: 26 }, (_, i) => ({ a: (i / 26) * TAU * 2, at: HIT - 0.06 + i * 0.022, v: R.range(0.8, 1.2), c: i % 3 }));
+  k.front(HIT - 0.06, 1.55, (p, u, t) => { for (const m of L) { const q = (t - m.at) / 0.55 * m.v; if (q < 0 || q > 1) continue; const r = 46 + 140 * q, g = m.a + q * 2.6, x = Math.cos(g) * r, y = -120 + Math.sin(g) * r * 0.62 - (1 - q) * 40, f = Math.min(1, q * 6) * (1 - q ** 3), Q = m.c === 0 ? M : m.c === 1 ? C : A; for (let j = -1.2; j <= 1.2; j += 0.05) { const rr = 20, w = 6 * Math.cos(j * 1.25), an = g + PI / 2 + j + t * 8; for (let d = 0; d < w; d += 0.7) p.dot(x + Math.cos(an) * (rr - d), y + Math.sin(an) * (rr - d), d < 1 ? WHITE : d < w * 0.5 ? Q[6] : Q[4], f); } p.glow(x, y, 26, Q[5], 0.4 * f); } });
+  for (const [t0, x] of [[HIT, 0], [HIT + 0.2, -110], [HIT + 0.35, 110]]) { flash(k, t0, x, -12, 44, { rays: t0 === HIT }); shock(k, t0, { x, r: 90, dur: 0.45, th: 8, sy: 0.22, ramp: A }); burst(k, t0, x, -8, { n: 24, v: [80, 320], spread: 1.3, cols: [WHITE, A[5], C[6]] }); }
+  flash(k, HIT, 0, -30, 99); shock(k, HIT, { x: 0, r: 180, dur: 0.5, th: 9, sy: 0.24, light: 0.7 }); burst(k, HIT, 0, -30, { n: 60, v: [90, 380], spread: 1.5, jx: 14, cols: [C[6], WHITE, A[5]] });
+});

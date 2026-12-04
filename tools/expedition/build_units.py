@@ -88,6 +88,8 @@ def _rider_pose(p, lean_extra=0.0):
 def model_for(unit, pose, mount_pose=None):
     rig = unit["rig"]
     spec = unit["spec"]
+    if spec.get("rig_fn"):  # đợt 014: loài mới tự dựng khung (rig_species_*.py), loài cũ không có khoá này
+        return place(spec["rig_fn"](spec, pose), pose, size_of(unit))
     if rig == "humanoid":
         return place(build_humanoid(spec, pose), pose, spec["H"])
     if rig in BUILDERS:
@@ -334,8 +336,11 @@ def build_unit(uid):
     rows = 6 if cat in ("heroes", "bosses") else 4
     bsize = (cell * 6, cell * rows)
     battle_art = art_override(unit, "battle")
+    derive = unit.get("derive")  # đợt 014: biến thể vẽ lại từ sheet thú gốc (roster_variants.derive_sheet)
     if battle_art:
         sheet = _art(battle_art, bsize)
+    elif derive:
+        sheet = derive(unit, "battle")
     else:
         sheet = render_battle(unit)[0]
         n = edge_hits(sheet, cell)
@@ -347,6 +352,8 @@ def build_unit(uid):
         movement_art = art_override(unit, "movement")
         if movement_art:
             sheet = _art(movement_art, msize)
+        elif derive:
+            sheet = derive(unit, "movement")
         else:
             sheet = render_movement(unit)
             n = edge_hits(sheet, 64)
@@ -397,7 +404,7 @@ def unit_catalog():
                 "rows": rows,
                 "view": "BACK" if cat == "heroes" else "FRONT",
                 "rowKeys": list(anims.HERO_ROWS if cat == "heroes" else (anims.BOSS_ROWS if cat == "bosses" else anims.ENEMY_ROWS)),
-                "source": "art-source/motion/" + battle_art if battle_art else "rig",
+                "source": "art-source/motion/" + battle_art if battle_art else ("variant:" + u["base"] if u.get("derive") else "rig"),
             },
         }
         if cat != "bosses":
@@ -407,7 +414,7 @@ def unit_catalog():
                 "cols": 6,
                 "rows": 8 if cat == "heroes" else 4,
                 "rowKeys": (["IDLE_DOWN", "IDLE_LEFT", "IDLE_RIGHT", "IDLE_UP"] if cat == "heroes" else []) + ["WALK_DOWN", "WALK_LEFT", "WALK_RIGHT", "WALK_UP"],
-                "source": "art-source/motion/" + movement_art if movement_art else "rig",
+                "source": "art-source/motion/" + movement_art if movement_art else ("variant:" + u["base"] if u.get("derive") else "rig"),
             }
         if cat == "heroes":
             entry["portrait"] = {"path": f"units/heroes/{u['id']}-portrait.png", "size": 128}

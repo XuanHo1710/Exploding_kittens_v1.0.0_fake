@@ -1,0 +1,10 @@
+import { world, FIRE, fit, pool, mix, TAU, WHITE, softRing, dial } from "./_kit.js";
+import { looped } from "../fire/_lib.js";
+export const meta = world({ name: "Champion aura", desc: "A champion's presence: a burning seal turning underfoot, tongues of dark fire licking up at the rim, embers drawn upward.", tags: ["champion", "aura", "boss", "loop"], size: [128, 112], origin: [64, 84], duration: 2.4, loop: true, fps: 16, options: { palette: FIRE, seed: 2 } });
+const D = meta.duration;
+const licks = (p, C, t, near) => { for (let i = 0; i < 20; i++) { const g = i / 20 * TAU, f = Math.sin(g); if ((f >= 0) !== near) continue; const x = Math.cos(g) * 36, y = f * 15, ph = (t / D) * TAU * 2 + i * 2.4, h = 7 + 9 * Math.max(0, Math.sin(ph)) + 3 * Math.sin(ph * 2 + i), sw = Math.sin(ph + 1) * 3;
+  for (let q = 0; q < h; q++) { const u = q / h, hw = 2.6 * (1 - u); for (let d = -hw; d <= hw; d += 1) p.blend(x + sw * u * u + d, y - q, u < 0.3 ? C[5] : u < 0.6 ? C[4] : C[3], (1 - u) * (near ? 0.85 : 0.6)); } p.glow(x, y - 3, 8, C[4], 0.16); } };
+export function drawBack(p, t, o) { const C = fit(o.palette, 8), w = (t / D) * TAU; pool(p, 0, 0, 46, 18, C[3], 0.22 + 0.05 * Math.sin(w)); softRing(p, 0, 0, 36, 0.42, 2.4, [C[3], C[4], C[5]], 0.85); softRing(p, 0, 0, 25, 0.42, 1.4, [C[2], C[3], C[4]], 0.8); dial(p, 0, 0, 34, 0.42, 24, w / 4, C[4], 0.8, 3);
+  for (let i = 0; i < 3; i++) { const a = -w / 3 + i / 3 * TAU, b = a + TAU / 3; for (let j = 0; j <= 30; j++) { const u = j / 30; p.blend((Math.cos(a) * (1 - u) + Math.cos(b) * u) * 25, (Math.sin(a) * (1 - u) + Math.sin(b) * u) * 25 * 0.42, C[5], 0.7); } } licks(p, C, t, false); }
+export function draw(p, t, o) { const C = fit(o.palette, 8); licks(p, C, t, true);
+  looped(t, D, 18, o.seed, (r) => ({ life: r.range(1, 2), a: r.range(0, TAU), v: r.range(22, 44), w: r.range(0, TAU) }), (q, age) => { const u = age / q.life, r = 36 * (1 - u * 0.5), x = Math.cos(q.a + age) * r, y = Math.sin(q.a + age) * r * 0.42 - q.v * age, al = Math.min(1, (1 - u) * 2); p.dot(x, y, u < 0.4 ? C[6] : C[4], al * 1.3); p.glow(x, y, 4, C[4], 0.32 * al); }); }

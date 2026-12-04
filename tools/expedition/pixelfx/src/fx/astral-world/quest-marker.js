@@ -1,0 +1,9 @@
+import { world, GOLD, fit, pool, TAU, WHITE, softRing, mix } from "./_kit.js";
+import { looped } from "../fire/_lib.js";
+export const meta = world({ name: "Quest marker", desc: "A cut gem turning over a place to go, a light sweeping its facets, a soft pulse on the ground beneath.", tags: ["quest", "marker", "loop"], size: [48, 72], origin: [24, 60], duration: 2, loop: true, fps: 14, options: { palette: GOLD, seed: 1 } });
+const D = meta.duration;
+export function drawBack(p, t, o) { const C = fit(o.palette, 8), u = (t / D) % 1; pool(p, 0, 0, 12, 5, C[4], 0.22); softRing(p, 0, 0, 5 + 12 * u, 0.42, 1.8, [C[3], C[4], C[5]], (1 - u) * 0.8); }
+export function draw(p, t, o) { const C = fit(o.palette, 8), w = (t / D) * TAU, y = -32 + Math.sin(w) * 2.5, W = 8, H = 13, tw = Math.cos(w);
+  p.shade(-W - 1, y - H - 1, W + 1, y + H + 1, (px, py, out) => { const v = (py - y) / H, hw = W * (v < -0.25 ? (v + 1) / 0.75 : (1 - v) / 1.25); if (Math.abs(v) > 1 || Math.abs(px) > hw + 0.4) return; if (Math.abs(px) > hw - 0.7) return C[1]; const f = Math.sin(Math.acos(Math.max(-1, Math.min(1, px / (hw + 0.01)))) * 3 + w); out.k = 0.05; if (v < -0.25) return f > 0.55 ? WHITE : f > 0 ? C[5] : f > -0.55 ? C[4] : C[3]; if (Math.abs(v + 0.25) < 0.05) return C[2]; return f > 0.6 ? C[5] : f > 0 ? C[4] : f > -0.6 ? C[3] : C[2]; });
+  p.glow(0, y, 20, C[4], 0.2); const g = Math.max(0, Math.sin(w + 1)) ** 8; if (g > 0.1) { p.glow(-3, y - 6, 8, WHITE, 0.7 * g); p.px(-3, y - 6, WHITE); p.px(-4, y - 6, WHITE); p.px(-2, y - 6, WHITE); p.px(-3, y - 7, WHITE); p.px(-3, y - 5, WHITE); }
+  looped(t, D, 5, o.seed, (r) => ({ life: r.range(0.8, 1.4), x: r.range(-9, 9) }), (q, age) => { const u = age / q.life, al = Math.sin(Math.PI * u); p.dot(q.x, -6 - 22 * u, C[6], al); p.glow(q.x, -6 - 22 * u, 3, C[4], 0.3 * al); }); }

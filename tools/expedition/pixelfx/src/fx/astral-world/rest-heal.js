@@ -1,0 +1,9 @@
+import { world, stage, burstAt, softRing, column, P, WHITE, REGION, clamp, TAU, ease } from "./_kit.js";
+export const meta = world({ name: "Rest", desc: "Resting by the fire: warm breath rings out, leaves of light turn upward round the party, small pluses rise and fade.", tags: ["rest", "heal", "one-shot"], size: [144, 128], origin: [72, 100], duration: 2.6, options: { palette: REGION.meadow, warm: "#ffd08a", seed: 2 } });
+export const create = (o) => stage(o, 8, { sparks: ["#f0ffc8", "#c0ea7a", "#86c850", "#4f9a3a"],
+  cues: [0, 0.5, 1].map((at, i) => [at, (k) => { k.lights.add(0, -10, 60, i ? k.C[4] : o.warm, 0.35, 0.7); k.ring(0, 0, 8, 50 + i * 6, 0.9, 3, 0.42, i ? 0 : 0xff8ad0ff); }]),
+  tick(dt, t, k) { if (t < 1.7 && k.R.chance(dt * 30)) k.ps.spawn(P.EMBER, k.R.range(-40, 40), k.R.range(-12, 12), 0, -k.R.range(20, 50), k.R.range(0.6, 1.2), k.C[5], 1); },
+  draw(p, t, k) {
+    for (let i = 0; i < 16; i++) { const a = t - i * 0.09; if (a < 0 || a > 1.1) continue; const u = a / 1.1, g = i * 2.4 + u * 4, r = 14 + (i % 4) * 8, x = Math.cos(g) * r, y = -62 * u * (0.7 + (i % 3) * 0.15) + Math.sin(g) * r * 0.36, al = clamp(u * 6) * clamp((1 - u) * 2.2), d = g + 1.5; for (let q = -3; q <= 3; q++) { const hw = 1.5 * (1 - Math.abs(q) / 4); for (let w = -hw; w <= hw; w++) p.blend(x + Math.cos(d) * q, y + Math.sin(d) * q * 0.7 + w, w < 0 ? k.C[6] : k.C[4], al * 0.9); } p.glow(x, y, 6, k.C[4], 0.22 * al); }
+    for (let i = 0; i < 8; i++) { const a = t - 0.25 - i * 0.16; if (a < 0 || a > 0.9) continue; const u = a / 0.9, x = Math.cos(i * 2.1) * (10 + i * 3), y = -14 - 34 * ease.outCubic(u), al = clamp((1 - u) * 2); for (let q = -2; q <= 2; q++) { p.blend(x + q, y, q ? k.C[5] : WHITE, al); if (q) p.blend(x, y + q, k.C[5], al); } p.glow(x, y, 8, k.C[4], 0.3 * al); }
+    p.glow(0, -8, 46, 0xff8ad0ff, 0.14 * Math.sin(Math.PI * clamp(t / 2.5))); } });

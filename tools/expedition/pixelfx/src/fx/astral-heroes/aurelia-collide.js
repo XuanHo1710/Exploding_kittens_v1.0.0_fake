@@ -1,0 +1,18 @@
+// Aurelia · Hai Vầng Va: mặt trời từ trái, mặt trăng từ phải lao vào nhau, nổ hình chữ thập vàng bạc.
+import { meta as M, PALS, stage, perform, fit, orb, rays, cut, ribbon, spray, shatter, gather, groundRing, makeCracks, drawCracks, pool, hoop, P, B, clamp, ease, smooth, seg, sparkle, flare, lerp, noise, fbm, TAU, WHITE } from "./_lib.js";
+export const meta = M("Aurelia colliding orbs", "Mặt trời và mặt trăng lao vào nhau, loé chữ thập vàng bạc, sóng xung kích hai màu quét sân.", [272, 160], [136, 124], 1.5, PALS.sun, { hit: 0.34, seed: 10 });
+export function create(o) {
+  const C = fit(o.palette, 8), N = fit(PALS.moon, 8), s = stage(o, { sparks: [C[7], C[6], C[5], N[5]], haze: C[1] }), H = 0.34, Y = -40, cr = makeCracks(s.R, 9, 92);
+  const X = (t) => lerp(-118, 0, ease.inCubic(seg(t, 0.06, H)));
+  s.every(0.02, H, 120, () => { const x = X(s.t); s.ps.spawn(P.SPARK, x, Y + s.R.range(-10, 10), -s.R.range(60, 200), s.R.range(-30, 30), s.R.range(0.15, 0.35), C[6]); s.ps.spawn(P.MOTE, -x, Y + s.R.range(-10, 10), s.R.range(60, 200), s.R.range(-30, 30), s.R.range(0.15, 0.35), N[6]); });
+  s.at(H, () => { s.lights.add(0, Y, 130, C[4], 0.95, 0.5); s.lights.add(0, Y, 52, WHITE, 0.9, 0.1); spray(s, P.SPARK, 50, 0, Y, { v0: 160, v1: 500, l0: 0.2, l1: 0.6 }); spray(s, P.STAR, 12, 0, Y, { v0: 30, v1: 120, l0: 0.35, l1: 0.8, cols: [N[6], N[7]], s0: 1, s1: 3 }); shatter(s, 22, 0, Y, { a0: -Math.PI, a1: 0.4, v0: 120, v1: 340, cols: [C[4], C[5], N[4], N[5]], s0: 1.5, s1: 3.6, jx: 14, jy: 14 }); spray(s, P.DUST, 14, 0, -4, { v0: 80, v1: 300, l0: 0.4, l1: 0.8, cols: [C[2], N[1]], s0: 4, s1: 7, sy: 0.22 }); });
+  return perform(s, meta.duration, {
+    back(p, t) { pool(p, 0, 0, 100, C[3], 0.3 * clamp(t * 5) * (1 - smooth(0.7, 1.2, t))); if (t > H) { drawCracks(p, cr, (t - H) * 520, C, 1 - smooth(H, H + 0.6, t), 1 - smooth(1.0, 1.3, t)); for (const [d, r, q] of [[0, 126, C], [0.1, 96, N]]) { const u = (t - H - d) / 0.5; if (u > 0 && u < 1) groundRing(p, "back", r * ease.outCubic(u), 9 * (1 - u) + 1, 1 - u, q, { hot: u < 0.2 }); } } },
+    front(p, t) {
+      if (t < H) { const x = X(t), r = 17 * ease.outBack(clamp(t / 0.12), 1.5), sp = seg(t, 0.1, H); for (const [sx, q] of [[1, C], [-1, N]]) { ribbon(p, (k) => [sx * (x - 80 * sp * (1 - k)), Y + noise(k * 7 + t * 20, sx + 3) * 4 * (1 - k)], (k) => r * 1.8 * Math.pow(k, 0.8), (k, v) => q[clamp(Math.round(1 + k * 4 - Math.abs(v) * 1.4), 0, 7)], (k) => k * 1.1 * sp, 50); if (sx > 0) { rays(p, x, Y, r, r + 11, 14, t * 3, C, 0.9, 3, 4); orb(p, x, Y, r, C.slice(2), { k: 1.1, halo: 0.8 }); } else { orb(p, -x, Y, r, N.slice(1), { k: 1.1, halo: 0.6 }); for (const [a, b, z] of [[-5, -6, 3.6], [5, 2, 4.6], [-4, 7, 2.4]]) p.circle(-x + a, Y + b, z, N[3]); } } }
+      const u = t - H; if (u <= 0) return; cut(p, { x0: 0, y0: Y - 82, x1: 0, y1: Y + 44, t0: H, grow: 0.04, hold: 0.08, fade: 0.3, w: 10, ramp: C }, t); cut(p, { x0: -130, y0: Y, x1: 130, y1: Y, t0: H, grow: 0.05, hold: 0.08, fade: 0.3, w: 8, ramp: N }, t);
+      const k = u / 0.45; if (k < 1) { hoop(p, 0, Y, 92 * ease.outCubic(k), 70 * ease.outCubic(k), 1 - k, C, { thick: 4 * (1 - k) + 1 }); hoop(p, 0, Y, 70 * ease.outCubic(k), 54 * ease.outCubic(k), (1 - k) * 0.9, N, { thick: 3 * (1 - k) + 1 }); rays(p, 0, Y, 8, 78 * ease.outExpo(clamp(u / 0.16)), 16, 0.2, u < 0.1 ? C : N, (1 - k) * 1.1, 8, 7 * (1 - k)); }
+      for (const [d, r, q] of [[0, 126, C], [0.1, 96, N]]) { const z = (u - d) / 0.5; if (z > 0 && z < 1) groundRing(p, "front", r * ease.outCubic(z), 9 * (1 - z) + 1, 1 - z, q, { hot: z < 0.2 }); } if (u < 0.18) flare(p, 0, Y, 84 * Math.pow(1 - u / 0.18, 1.3), 1 - u / 0.18, C);
+    },
+  });
+}

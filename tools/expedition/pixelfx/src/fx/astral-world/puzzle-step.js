@@ -1,0 +1,4 @@
+import { world, stage, burstAt, P, WHITE, REGION, softRing, clamp, rune } from "./_kit.js";
+export const meta = world({ name: "Puzzle step", desc: "A right move: a rune blinks on the floor, a thin ring slips out, a few motes rise.", tags: ["puzzle", "step", "one-shot"], size: [80, 80], origin: [40, 56], duration: 0.8, options: { palette: REGION.aurora, seed: 3 } });
+export const create = (o) => stage(o, 8, { cues: [[0, (k) => { k.lights.add(0, -2, 26, k.C[4], 0.45, 0.35); k.ring(0, 0, 4, 22, 0.45, 2.4, 0.45); burstAt(k, P.EMBER, 8, 0, -2, { v0: 6, v1: 26, sy: 0.4, up: 24, life: [0.4, 0.75], col: k.C[5], size: 1 }); burstAt(k, P.STAR, 3, 0, -8, { v0: 8, v1: 22, up: 14, life: [0.35, 0.6], col: WHITE, size: [1, 2] }); }]],
+  draw(p, t, k) { const a = clamp(t / 0.06) * clamp(1 - (t - 0.2) / 0.5); if (a > 0) { rune(p, o.seed, 0, -2 - t * 10, t < 0.14 ? WHITE : k.C[6], a, 1.4, 0.5 * a); } } });

@@ -1,0 +1,357 @@
+{
+ "note": "Hiệu ứng riêng của 13 Anh Hùng: đòn thường, các chiêu, tuyệt kỹ và một hào quang hỗ trợ (-boon). budget = triệu điểm ảnh tối đa của một ảnh; dens = độ mịn.",
+ "fx": [
+  {
+   "id": "astral-heroes/aurelia-boon",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/aurelia-cleave",
+   "dens": 3,
+   "budget": 2.6
+  },
+  {
+   "id": "astral-heroes/aurelia-collide",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/aurelia-judgement",
+   "budget": 12
+  },
+  {
+   "id": "astral-heroes/aurelia-nova",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/aurelia-triple",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/corvin-bell",
+   "budget": 9
+  },
+  {
+   "id": "astral-heroes/corvin-boon",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/corvin-mark",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/corvin-murder",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/corvin-reap",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/corvin-scythe",
+   "dens": 3,
+   "budget": 2.6
+  },
+  {
+   "id": "astral-heroes/jung-afterimage",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/jung-boon",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/jung-cyclone",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/jung-daybreak",
+   "budget": 12
+  },
+  {
+   "id": "astral-heroes/jung-draw",
+   "dens": 3,
+   "budget": 2.6
+  },
+  {
+   "id": "astral-heroes/jung-lights",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/kai-blades",
+   "dens": 3,
+   "budget": 2.6
+  },
+  {
+   "id": "astral-heroes/kai-boon",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/kai-fang",
+   "budget": 9
+  },
+  {
+   "id": "astral-heroes/kai-flurry",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/kai-ring",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/karen-boon",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/karen-canvas",
+   "budget": 9
+  },
+  {
+   "id": "astral-heroes/karen-seal",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/karen-splash",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/karen-stroke",
+   "dens": 3,
+   "budget": 2.6
+  },
+  {
+   "id": "astral-heroes/luma-boon",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/luma-echo",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/luma-rain",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/luma-rewind",
+   "budget": 12
+  },
+  {
+   "id": "astral-heroes/luma-tick",
+   "dens": 3,
+   "budget": 2.6
+  },
+  {
+   "id": "astral-heroes/mara-bind",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/mara-boon",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/mara-current",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/mara-geyser",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/mara-maelstrom",
+   "budget": 9
+  },
+  {
+   "id": "astral-heroes/mara-whip",
+   "dens": 3,
+   "budget": 2.6
+  },
+  {
+   "id": "astral-heroes/miran-boon",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/miran-bullet",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/miran-gale",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/miran-gate",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/miran-rapier",
+   "dens": 3,
+   "budget": 2.6
+  },
+  {
+   "id": "astral-heroes/miran-tempest",
+   "budget": 9
+  },
+  {
+   "id": "astral-heroes/nerio-boon",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/nerio-bubble",
+   "dens": 3,
+   "budget": 2.6
+  },
+  {
+   "id": "astral-heroes/nerio-chord",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/nerio-coral",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/nerio-hymn",
+   "budget": 9
+  },
+  {
+   "id": "astral-heroes/nerio-tide",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/park-anvil",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/park-bash",
+   "dens": 3,
+   "budget": 2.6
+  },
+  {
+   "id": "astral-heroes/park-bastion",
+   "budget": 9
+  },
+  {
+   "id": "astral-heroes/park-boon",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/park-quake",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/rhea-boon",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/rhea-dive",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/rhea-sea",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/rhea-star",
+   "budget": 9
+  },
+  {
+   "id": "astral-heroes/rhea-sweep",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/rhea-thrust",
+   "dens": 3,
+   "budget": 2.6
+  },
+  {
+   "id": "astral-heroes/seok-arrow",
+   "dens": 3,
+   "budget": 2.6
+  },
+  {
+   "id": "astral-heroes/seok-boon",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/seok-hail",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/seok-icicles",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/seok-weave",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/seok-zero",
+   "budget": 9
+  },
+  {
+   "id": "astral-heroes/soren-blade",
+   "dens": 3,
+   "budget": 2.6
+  },
+  {
+   "id": "astral-heroes/soren-boon",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/soren-crack",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/soren-lance",
+   "dens": 2,
+   "budget": 4
+  },
+  {
+   "id": "astral-heroes/soren-winter",
+   "budget": 12
+  }
+ ]
+}

@@ -758,6 +758,8 @@ def build_humanoid(spec: dict, pose: dict) -> Model:
                 tip = v_add(hl, v_mul(wm["_fwd"], 0.12 * H))
     if tip is None:
         tip = hand_r
+    if spec.get("deco"):  # đợt 014: biến thể quái vẽ thêm chi tiết (mũ lông, khăn che mặt...); loài cũ không có khoá này
+        spec["deco"](m, spec, pose, Hd=Hd, hr=hr, T=T, H=H, hands=hands, tip=tip, Rt=Rt)
     if g("fx"):
         fx(m, g("fx"), H, P, Rt, hand_r, tip, mats, ph)
     return m

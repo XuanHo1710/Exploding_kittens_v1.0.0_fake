@@ -1,0 +1,16 @@
+import { stage, warn, cut, grow, spread, gather, flash, burst, scraps, roll, shock, rise, crackWeb, drawCracks, pool, stain, column, ray, hoop, around, stroke, orbit, streamer, scrap, tube, bez, arcLine, clamp, ease, smooth, lerp, rand, noise, fract, fit, hex, mix, PI, TAU, WHITE, P } from "./_kit.js";
+import { GOLD, LAPIS, SAND, BUG, dial, hourglass, sun, dune } from "./_khepri.js";
+export const { meta, create } = stage({
+  name: "Khepri awakening", desc: "A titanic hourglass rises out of a sand storm, turns over with a boom, and cracks from top to bottom in violet light.",
+  size: [384, 368], origin: [192, 326], duration: 2.6, hit: 1.75, options: { palette: GOLD, accent: LAPIS, seed: 57 },
+}, (k) => {
+  const C = k.C, A = k.A, R = k.R, HIT = 1.75;
+  const SA = fit(SAND, 8);
+  k.every(0, 1.7, 260, () => { const a = R.range(0, TAU); k.ps.spawn(P.MOTE, Math.cos(a) * 180, -R.range(0, 260), -Math.sin(a) * 240 - Math.cos(a) * 120, R.range(-60, 20), R.range(0.5, 0.9), R.pick([SA[4], SA[5], C[6]]), R.range(0.8, 2)); });
+  for (const [side, back] of [[k.back, true], [k.front, false]]) side(0, 2.1, (p, u, t) => { const a = clamp(t / 0.3) * (1 - smooth(1.7, 2.05, t)); for (let j = 0; j < 12; j++) { const h = 8 + j * 23, r = 100 + 44 * Math.sin(j * 0.9 + t * 2), a0 = t * (5 + j * 0.2) + j * 1.7; for (let q = 0; q < 2.2; q += 0.016) { const g = a0 + q; if ((Math.sin(g) < 0) !== back) continue; const w = 5 * Math.sin((q / 2.2) * PI); for (let d = 0; d < w; d++) p.blend(Math.cos(g) * r, -h + Math.sin(g) * r * 0.2 + d, q > 1.8 ? SA[6] : SA[back ? 3 : 5], 0.55 * a * (q / 2.2)); } } });
+  k.back(0, 2.5, (p, u, t) => { pool(p, 0, 2, 184, 38, C[5], 0.7 * clamp(t / 0.4) * (1 - smooth(1.9, 2.5, t))); dial(p, 0, 2, 170 * ease.outCubic(clamp(t / 0.5)), 0.22, t, -t * 3, A, 0.8 * (1 - smooth(1.9, 2.4, t)), { w: 2 }); });
+  k.back(0.25, 1.8, (p, u, t) => { const g = ease.outBack(clamp((t - 0.25) / 0.45), 1.2), turn = PI * ease.inOutCubic(clamp((t - 0.95) / 0.55)), sh = t > 1.5 ? Math.sin(t * 150) * 1.6 : 0; hourglass(p, sh, lerp(60, -160, g), 116, clamp((t - 0.4) / 1.2), turn, C, 1, t > 1.72); if (t > 1.5) for (let i = 0; i < 3; i++) { let x = (i - 1) * 16, y = -270; for (let j = 0; j < 14 * clamp((t - 1.5) / 0.2); j++) { const nx = x + (rand(i, j) - 0.5) * 22, ny = y + 16; p.beam(x, y, nx, ny, 2.4, WHITE, 1); p.glow(nx, ny, 16, A[5], 0.5); x = nx; y = ny; } } });
+  shock(k, 1.5, { r: 150, dur: 0.4, th: 7, sy: 0.22, hot: false }); roll(k, 1.5, 0, { n: 24, col: SA[4] });
+  flash(k, HIT, 0, -160, 130, { ramp: A }); shock(k, HIT, { r: 186, dur: 0.6, th: 15, sy: 0.22, light: 1 }); k.front(HIT, HIT + 0.5, (p, u) => p.glowRing(0, -160, 190 * ease.outCubic(u), 28, A[5], 0.9 * (1 - u)));
+  scraps(k, HIT, "shard", 0, -160, { n: 70, spread: PI, v: [80, 360], s: [6, 14], c: [A[2], A[4], C[6], WHITE], g: 0.5, jx: 60, jy: 110, life: [0.5, 0.82] }); scraps(k, HIT, "gear", 0, -150, { n: 18, spread: PI, v: [80, 300], s: [6, 12], c: GOLD.slice(2, 7), g: 0.6, jx: 50, jy: 110, life: [0.5, 0.82] }); burst(k, HIT, 0, -150, { n: 100, spread: PI, v: [120, 460], jx: 50, cols: [C[6], WHITE, A[6]] }); scraps(k, HIT, "scarab", 0, -120, { n: 22, spread: PI, v: [60, 220], s: [4, 7], c: BUG, g: -0.1, drag: 0.8, jx: 60, jy: 80, life: [0.5, 0.8] });
+});

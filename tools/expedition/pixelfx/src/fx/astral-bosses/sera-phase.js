@@ -1,0 +1,12 @@
+import { taper, stage, warn, cut, grow, spread, gather, flash, burst, scraps, roll, shock, rise, crackWeb, drawCracks, pool, stain, column, ray, hoop, around, stroke, orbit, streamer, scrap, tube, bez, tipOf, arcLine, clamp, ease, smooth, lerp, rand, noise, fbm, fract, fit, hex, mix, PI, TAU, WHITE, P } from "./_kit.js";
+import { STAR, ROSE, VIOLET, PLUME, aur, star, constel, aurora, ribbon, wing } from "./_sera.js";
+export const { meta, create } = stage({
+  name: "Seraphina awakening", desc: "Stars fall upward into a ring, six wings of aurora open behind it pair by pair, and her voice breaks the ring into morning.",
+  size: [384, 368], origin: [192, 316], duration: 2.6, hit: 1.75, options: { palette: STAR, accent: ROSE, seed: 152 },
+}, (k) => {
+  const C = k.C, A = k.A, R = k.R, HIT = 1.75, V = fit(VIOLET, 8);
+  k.back(0, 2.5, (p, u, t) => { const f = clamp(t / 0.3) * (1 - smooth(1.9, 2.4, t)); aurora(p, 0, -120, 188, 200, t, 0.9 * f, t * 0.2); pool(p, 0, 2, 190, 42, V[4], 0.7 * f); for (const [i, R0, y, d] of [[0, 168, -130, 0.4], [1, 136, -120, 0.75], [2, 96, -108, 1.1]]) { const o = ease.outBack(clamp((t - d) / 0.5), 1.2) * (1 - 0.2 * smooth(HIT - 0.2, HIT, t) + 0.35 * ease.outCubic(clamp((t - HIT) / 0.2))); for (const s of [-1, 1]) if (t > d) wing(p, s * 10, y, s, R0, clamp(o, 0, 1.2), t, f, i * 0.28 + t * 0.06, 14 - i * 2, t > HIT && t < HIT + 0.06 ? 1 : 0); } });
+  k.front(0.2, HIT + 0.02, (p, u, t) => { const g = clamp((t - 0.2) / 0.9), r = 62 - 10 * smooth(1.4, HIT, t); for (let i = 0; i < 24 * g; i++) { const a = (i / 24) * TAU + t * 0.9; star(p, Math.cos(a) * r, -130 + Math.sin(a) * r, i % 3 ? 7 : 13, t * 2, aur(i / 24, 5), 1); } p.ring(0, -130, r, 1.4, WHITE, g); p.ring(0, -130, r * 0.8, 1, V[5], g); const h = ease.inQuad(clamp((t - 0.9) / 0.85)); p.circle(0, -130, 34 * h, aur(t, 5)); p.circle(0, -130, 24 * h, WHITE); p.glow(0, -130, 110 * h, V[4], 0.8 * h); });
+  rise(k, 0, 1.6, 160, { w: 180, h: 10, v: [90, 300], cols: [C[6], A[5], V[5], WHITE], kind: P.STAR, life: [0.5, 1], s: [0.8, 2.6] });
+  flash(k, HIT, 0, -130, 130); shock(k, HIT, { r: 188, dur: 0.6, th: 14, sy: 0.22, light: 1 }); k.front(HIT, HIT + 0.5, (p, u) => p.glowRing(0, -130, 190 * ease.outCubic(u), 30, V[5], 0.9 * (1 - u))); scraps(k, HIT, "feather", 0, -130, { n: 80, spread: PI, v: [70, 340], s: [8, 16], c: PLUME, g: 0.08, drag: 1.2, sway: 40, jx: 70, jy: 90, life: [0.5, 0.82] }); burst(k, HIT, 0, -130, { n: 90, spread: PI, v: [120, 460], cols: [WHITE, C[6], A[5], V[5]] });
+});

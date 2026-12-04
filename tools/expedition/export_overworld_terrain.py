@@ -88,6 +88,8 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--only", choices=[realm["mapId"] for realm in REALMS_LAYOUT])
     args = cli.parse_args()
+    if any((BUNDLE / "maps" / realm["mapId"] / "occluders.png").exists() for realm in REALMS_LAYOUT):
+        raise SystemExit("Nền bản đồ giờ do tools/expedition/redraw_realm_maps.py vẽ. Công cụ này chỉ còn cho file khác mượn hàm.")
     manifest_path = BUNDLE / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     with Image.open(SOURCE) as raw:

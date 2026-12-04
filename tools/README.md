@@ -40,7 +40,7 @@ Với Anh Hùng, importer hỗ trợ `portrait` 128×128 px và `--variant <keba
 
 Sheet vẽ tay trong `art-source/motion/` (Lâm Phong battle và movement, Phong Lang battle và leap, Seraphina battle và starblade) được chép nguyên vào `units/`, thay cho bản dựng từ rig.
 
-`pixel_worlds.py` dựng địa hình, xuất lớp điểm mốc và kiểm tra các chốt trên bảy bản đồ trong lần đóng gói. Tọa độ gốc lấy từ `REALMS_LAYOUT`.
+`py tools/expedition/redraw_realm_maps.py` dựng cả bảy bản đồ đang dùng: nền `terrain.png`, lớp che `occluders.png` và `.tmj`. Bố cục nằm ở `map_layouts.py`; tọa độ người chơi gặp lấy từ `shared/src/expedition/realms.ts`. `pixel_worlds.py` là cách dựng cũ.
 
 `py tools/expedition/export_battle_scenes.py` xuất riêng bảy đấu trường và cập nhật mã băm của chúng trong manifest từ atlas lưu ở `database-astral-expedition/art-source/battle-scenes/`.
 
@@ -52,7 +52,7 @@ Thêm `--only 01-dawn-meadow` để xuất riêng sân Đồng Cỏ từ bản p
 
 `py tools/expedition/export_traversal_tiles.py` xuất 7 atlas địa hình vượt bậc, 7 TSJ, 7 sân thử TMJ và dữ liệu dùng chung cho bản thử điều khiển.
 
-Các lối vượt địa hình đang dùng của Chapter 1 nằm trong lớp đối tượng `traversal` của Tiled. Sau khi đổi bố cục, xuất lại địa hình bằng `py tools/expedition/export_overworld_terrain.py --only 01-dawn-meadow`. `py tools/expedition/export_bonfire.py` xuất dải trạm lửa tám frame.
+Các lối vượt địa hình đang dùng của Chapter 1 nằm trong lớp đối tượng `traversal` của Tiled. Sau khi đổi bố cục, dựng lại bản đồ bằng `py tools/expedition/redraw_realm_maps.py`. `py tools/expedition/export_bonfire.py` xuất dải trạm lửa tám frame.
 
 `py tools/expedition/export_meadow_landscape.py` xuất atlas `structures/meadow/waterworks.png` và lớp `landscape` của Đồng Cỏ. Bộ đặt cảnh quan chọn ô phù hợp với nước, bờ, cỏ hoặc vách đá của TMJ hiện tại rồi giữ lại lưới va chạm gốc.
 

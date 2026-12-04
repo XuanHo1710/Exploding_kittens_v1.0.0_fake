@@ -1,0 +1,8 @@
+import { world, REGION, fit, TAU, WHITE, clamp, rand, mix } from "./_kit.js";
+export const meta = world({ name: "Aurora fall", desc: "A small curtain of northern light comes down to the ground: folds ripple along it, rays stand and fade, ice dust glitters below.", tags: ["weather", "aurora", "loop"], size: [176, 136], origin: [88, 120], duration: 4.8, loop: true, fps: 10, options: { palette: REGION.aurora, other: "#b676ff", seed: 3 } });
+import { hex } from "./_kit.js";
+const D = meta.duration;
+export function draw(p, t, o) { const C = fit(o.palette, 8), V = hex(o.other), w = (t / D) * TAU;
+  for (let x = -76; x <= 76; x++) { const v = x / 76, fold = Math.sin(v * 4 + w) * 0.6 + Math.sin(v * 7 - w * 2) * 0.4, ray = 0.45 + 0.35 * Math.sin(v * 23 + w * 2 + fold * 2) + 0.2 * Math.sin(v * 41 - w * 3), edge = Math.cos(v * Math.PI / 2) ** 0.8, b = -26 - fold * 12, h = (54 + 18 * ray) * edge;
+    for (let q = 0; q < h; q++) { const u = q / h, a = 0.42 * edge * Math.max(0.1, ray) * Math.pow(1 - u, 1.2) * clamp(q / 3 + 0.2); p.blend(x, b - q, u < 0.12 ? C[6] : u < 0.45 ? C[4] : mix(C[3], V, clamp((u - 0.4) * 2)), a); if ((x & 1) === 0 && q % 3 === 0) p.light(x, b - q, u < 0.45 ? C[4] : V, 0.16 * a * 3); } }
+  for (let i = 0; i < 26; i++) { const x = (rand(i, 1) - 0.5) * 140, y = -2 - rand(i, 2) * 30 * (1 - Math.abs(x) / 90), a = Math.max(0, Math.sin(w * (1 + (i % 3)) + i * 2.3)) ** 5; if (a < 0.05) continue; p.blend(x, y, WHITE, a); if (a > 0.6) { p.blend(x - 1, y, C[5], a * 0.7); p.blend(x + 1, y, C[5], a * 0.7); p.blend(x, y - 1, C[5], a * 0.7); p.blend(x, y + 1, C[5], a * 0.7); } p.glow(x, y, 5, C[5], 0.35 * a); } for (let i = -2; i <= 2; i++) p.glow(i * 26, 0, 30, C[4], 0.08); }

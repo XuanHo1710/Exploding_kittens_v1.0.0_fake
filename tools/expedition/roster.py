@@ -365,6 +365,12 @@ ANIMALS = [
         mats=M("Frost", body=(240, 242, 248), belly=(250, 250, 255), head=(240, 242, 248), face=(250, 250, 255), wing=(224, 228, 238), tail=(220, 224, 234), beak=(70, 60, 60), feet=(200, 190, 170))),
 ]
 
+# Đợt 014: loài mới và biến thể, mỗi nhóm một file để nhiều người vẽ cùng lúc
+from roster_species_a import SPECIES_A  # noqa: E402
+from roster_species_b import SPECIES_B  # noqa: E402
+from roster_variants import VARIANTS  # noqa: E402
+
+MONSTERS = MONSTERS + SPECIES_A + SPECIES_B + VARIANTS
 ALL_UNITS = HEROES + GATEKEEPERS + BOSSES + MONSTERS + ANIMALS
 UNITS_BY_ID = {u["id"]: u for u in ALL_UNITS}
 

@@ -273,6 +273,13 @@ def build_quadruped(spec: dict, pose: dict) -> Model:
 IDENT3 = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
 
 
+def _deco(m, spec, pose, **frame):
+    """Đợt 014: biến thể quái gắn hàm `deco` trong spec để vẽ thêm chi tiết (tinh thể, bọt, gai...). Loài cũ không có khoá này."""
+    fn = spec.get("deco")
+    if fn:
+        fn(m, spec, pose, **frame)
+
+
 def _fx_simple(m, pose, S, body_c, head_c, mats):
     glow = mats.get("fx") or mats.get("glow")
     if not glow:
@@ -334,6 +341,7 @@ def build_blob(spec, pose):
         m.px(e, spec.get("eye_rgb", (24, 16, 32)), bias=0.2 * S, size=max(1, int(S / 22)))
     if g("jaw", 0):
         m.px(v_add(c, (0.0, -0.06 * S, rx * 0.92)), (40, 16, 32), bias=0.2 * S, size=max(1, int(S / 16)))
+    _deco(m, spec, pose, c=c, rx=rx, ry=ry)
     _fx_simple(m, pose, S, c, v_add(c, (0, 0.1 * S, 0)), mats)
     return m
 
@@ -502,6 +510,7 @@ def build_arthropod(spec, pose):
         st = pts[-1]
         m.ball(st, 0.06 * S, mats.get("sting", shell), G_TAIL)
         m.cap(st, v_add(st, (0, -0.04 * S, 0.12 * S)), 0.03 * S, 0.004 * S, mats.get("sting", shell), G_TAIL)
+    _deco(m, spec, pose, B=B, hc=hc)
     _fx_simple(m, pose, S, B(0, 0, 0), hc, mats)
     return m
 
@@ -610,6 +619,7 @@ def build_flyer(spec, pose):
             ft = (top[0], top[1] - 0.08 * S, top[2] + side * step * 0.05 * S)
             m.cap(top, ft, 0.018 * S, 0.012 * S, feet, G_LEG_FL if side < 0 else G_LEG_FR)
             m.cap(ft, v_add(ft, (0, 0, 0.05 * S)), 0.012 * S, 0.008 * S, feet, G_LEG_FL if side < 0 else G_LEG_FR)
+    _deco(m, spec, pose, B=B, hc=hc, hr=hr, br=br)
     _fx_simple(m, pose, S, B(0, 0, 0), hc, mats)
     return m
 
@@ -676,5 +686,6 @@ def build_floater(spec, pose):
             for i in range(5):
                 a = ph * 1.3 + i * 1.25
                 m.cap(v_add(c, (math.cos(a) * hr * 0.6, hr * 0.5, math.sin(a) * hr * 0.6)), v_add(c, (math.cos(a) * hr * 0.4, hr * (1.4 + 0.3 * math.sin(ph + i)), math.sin(a) * hr * 0.4 - hr * 0.3)), hr * 0.3, hr * 0.04, mats.get("flame", body), G_FX)
+    _deco(m, spec, pose, c=c, R=R)
     _fx_simple(m, pose, S, c, c, mats)
     return m

@@ -1,0 +1,3 @@
+import { world, stage, burstAt, softRing, P, B, WHITE, REGION, clamp, TAU } from "./_kit.js";
+export const meta = world({ name: "Water step", desc: "A foot in the shallows: two thin rings, a low crown of drops, a wet glint.", tags: ["step", "water", "one-shot"], size: [56, 40], origin: [28, 26], duration: 0.8, options: { palette: REGION.underwater, seed: 2 } });
+export const create = (o) => stage(o, 8, { cues: [[0, (k) => { k.ring(0, 0, 2, 13, 0.55, 1.8, 0.42); for (let i = 0; i < 9; i++) { const g = k.R.range(0, TAU); k.bits.add({ kind: B.DRIP, x: 0, y: -1, vx: Math.cos(g) * k.R.range(12, 34), vy: -k.R.range(40, 84), c: [WHITE, k.C[6], k.C[5]][i % 3], g: 0.5, life: 0.6 }); } }], [0.14, (k) => k.ring(0, 0, 2, 9, 0.5, 1.4, 0.42)]] });

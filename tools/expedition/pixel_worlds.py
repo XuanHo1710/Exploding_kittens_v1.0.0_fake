@@ -5,6 +5,7 @@ and BFS pathability + >=6-tile RestAnchor safety verification.
 """
 
 from collections import deque
+import json
 import math
 import os
 import random
@@ -382,6 +383,12 @@ def render_structure_sprites() -> dict[str, Image.Image]:
 
 def build_and_verify_tmj(realm: dict, gatekeepers: list[dict]) -> dict:
     """Build a Tiled .tmj JSON map for a RealmMap and verify BFS pathability & >=6-tile anchor safety."""
+    # Bản đồ mới do redraw_realm_maps.py dựng (có lớp "occluders"): giữ nguyên, không đè bằng bố cục cũ.
+    current = Path(__file__).resolve().parents[2] / "database-astral-expedition" / "maps" / realm["mapId"] / f"{realm['mapId']}.tmj"
+    if current.exists():
+        tiled = json.loads(current.read_text(encoding="utf-8"))
+        if any(layer["name"] == "occluders" for layer in tiled["layers"]):
+            return tiled
     w, h = realm["width"], realm["height"]
     # Tile GIDs: 1=ground, 2=ground_var, 3=path, 4=wall, 5=animated_liquid, 6=anchor, 7=gate_barrier, 8=portal
     theme = realm["theme"]
