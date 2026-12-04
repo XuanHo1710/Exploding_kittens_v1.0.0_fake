@@ -129,6 +129,62 @@ Thay một unit bằng bản vẽ tay: vẽ theo `prompts/battle/README.md` ho�
 | `units/monsters/prism_moth-movement-source.png` | `units/monsters/prism_moth-movement.png` | 384×256 | Bướm Lăng Kính · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
 | `units/monsters/star_sentinel-battle-source.png` | `units/monsters/star_sentinel-battle.png` | 1152×768 | Tinh Thạch Hộ Vệ · monsters · battle 6×4 @192 · view FRONT |
 | `units/monsters/star_sentinel-movement-source.png` | `units/monsters/star_sentinel-movement.png` | 384×256 | Tinh Thạch Hộ Vệ · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/thorn_beetle-battle-source.png` | `units/monsters/thorn_beetle-battle.png` | 1152×768 | Bọ Giáp Gai · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/thorn_beetle-movement-source.png` | `units/monsters/thorn_beetle-movement.png` | 384×256 | Bọ Giáp Gai · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/pollen_sprite-battle-source.png` | `units/monsters/pollen_sprite-battle.png` | 1152×768 | Tiên Phấn Hoa · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/pollen_sprite-movement-source.png` | `units/monsters/pollen_sprite-movement.png` | 384×256 | Tiên Phấn Hoa · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/frost_lynx-battle-source.png` | `units/monsters/frost_lynx-battle.png` | 1152×768 | Linh Miêu Băng · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/frost_lynx-movement-source.png` | `units/monsters/frost_lynx-movement.png` | 384×256 | Linh Miêu Băng · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/glacier_golem-battle-source.png` | `units/monsters/glacier_golem-battle.png` | 1152×768 | Người Đá Băng Hà · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/glacier_golem-movement-source.png` | `units/monsters/glacier_golem-movement.png` | 384×256 | Người Đá Băng Hà · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/dune_scorpion-battle-source.png` | `units/monsters/dune_scorpion-battle.png` | 1152×768 | Bọ Cạp Cồn Cát · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/dune_scorpion-movement-source.png` | `units/monsters/dune_scorpion-movement.png` | 384×256 | Bọ Cạp Cồn Cát · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/sand_djinn-battle-source.png` | `units/monsters/sand_djinn-battle.png` | 1152×768 | Thần Đèn Cát · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/sand_djinn-movement-source.png` | `units/monsters/sand_djinn-movement.png` | 384×256 | Thần Đèn Cát · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/abyss_eel-battle-source.png` | `units/monsters/abyss_eel-battle.png` | 1152×768 | Lươn Điện Vực Sâu · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/abyss_eel-movement-source.png` | `units/monsters/abyss_eel-movement.png` | 384×256 | Lươn Điện Vực Sâu · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/puffer_mine-battle-source.png` | `units/monsters/puffer_mine-battle.png` | 1152×768 | Cá Nóc Thủy Lôi · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/puffer_mine-movement-source.png` | `units/monsters/puffer_mine-movement.png` | 384×256 | Cá Nóc Thủy Lôi · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/magma_slug-battle-source.png` | `units/monsters/magma_slug-battle.png` | 1152×768 | Sên Dung Nham · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/magma_slug-movement-source.png` | `units/monsters/magma_slug-movement.png` | 384×256 | Sên Dung Nham · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/ash_harpy-battle-source.png` | `units/monsters/ash_harpy-battle.png` | 1152×768 | Chim Tro Than Hồng · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/ash_harpy-movement-source.png` | `units/monsters/ash_harpy-movement.png` | 384×256 | Chim Tro Than Hồng · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/shade_stalker-battle-source.png` | `units/monsters/shade_stalker-battle.png` | 1152×768 | Sát Thủ Bóng Đêm · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/shade_stalker-movement-source.png` | `units/monsters/shade_stalker-movement.png` | 384×256 | Sát Thủ Bóng Đêm · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/bone_hound-battle-source.png` | `units/monsters/bone_hound-battle.png` | 1152×768 | Chó Săn Xương · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/bone_hound-movement-source.png` | `units/monsters/bone_hound-movement.png` | 384×256 | Chó Săn Xương · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/aurora_ray-battle-source.png` | `units/monsters/aurora_ray-battle.png` | 1152×768 | Cá Đuối Cực Quang · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/aurora_ray-movement-source.png` | `units/monsters/aurora_ray-movement.png` | 384×256 | Cá Đuối Cực Quang · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/crystal_mantis-battle-source.png` | `units/monsters/crystal_mantis-battle.png` | 1152×768 | Bọ Ngựa Pha Lê · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/crystal_mantis-movement-source.png` | `units/monsters/crystal_mantis-movement.png` | 384×256 | Bọ Ngựa Pha Lê · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/briar_chieftain-battle-source.png` | `units/monsters/briar_chieftain-battle.png` | 1152×768 | Tù Trưởng Gai Bụi · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/briar_chieftain-movement-source.png` | `units/monsters/briar_chieftain-movement.png` | 384×256 | Tù Trưởng Gai Bụi · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/frost_slime-battle-source.png` | `units/monsters/frost_slime-battle.png` | 1152×768 | Chất Nhờn Băng · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/frost_slime-movement-source.png` | `units/monsters/frost_slime-movement.png` | 384×256 | Chất Nhờn Băng · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/sand_bandit-battle-source.png` | `units/monsters/sand_bandit-battle.png` | 1152×768 | Đạo Tặc Cát · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/sand_bandit-movement-source.png` | `units/monsters/sand_bandit-movement.png` | 384×256 | Đạo Tặc Cát · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/sun_moth-battle-source.png` | `units/monsters/sun_moth-battle.png` | 1152×768 | Bướm Mặt Trời · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/sun_moth-movement-source.png` | `units/monsters/sun_moth-movement.png` | 384×256 | Bướm Mặt Trời · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/tide_slime-battle-source.png` | `units/monsters/tide_slime-battle.png` | 1152×768 | Chất Nhờn Thủy Triều · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/tide_slime-movement-source.png` | `units/monsters/tide_slime-movement.png` | 384×256 | Chất Nhờn Thủy Triều · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/deep_wisp-battle-source.png` | `units/monsters/deep_wisp-battle.png` | 1152×768 | Đốm Sáng Biển Sâu · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/deep_wisp-movement-source.png` | `units/monsters/deep_wisp-movement.png` | 384×256 | Đốm Sáng Biển Sâu · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/ember_bat-battle-source.png` | `units/monsters/ember_bat-battle.png` | 1152×768 | Dơi Than Hồng · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/ember_bat-movement-source.png` | `units/monsters/ember_bat-movement.png` | 384×256 | Dơi Than Hồng · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/ash_spider-battle-source.png` | `units/monsters/ash_spider-battle.png` | 1152×768 | Nhện Tro · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/ash_spider-movement-source.png` | `units/monsters/ash_spider-movement.png` | 384×256 | Nhện Tro · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/void_slime-battle-source.png` | `units/monsters/void_slime-battle.png` | 1152×768 | Chất Nhờn Hư Không · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/void_slime-movement-source.png` | `units/monsters/void_slime-movement.png` | 384×256 | Chất Nhờn Hư Không · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/crystal_spider-battle-source.png` | `units/monsters/crystal_spider-battle.png` | 1152×768 | Nhện Pha Lê · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/crystal_spider-movement-source.png` | `units/monsters/crystal_spider-movement.png` | 384×256 | Nhện Pha Lê · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/storm_yeti-battle-source.png` | `units/monsters/storm_yeti-battle.png` | 1152×768 | Người Tuyết Cực Quang · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/storm_yeti-movement-source.png` | `units/monsters/storm_yeti-movement.png` | 384×256 | Người Tuyết Cực Quang · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/golden_hare-battle-source.png` | `units/monsters/golden_hare-battle.png` | 1152×768 | Thỏ Vàng · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/golden_hare-movement-source.png` | `units/monsters/golden_hare-movement.png` | 384×256 | Thỏ Vàng · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/snow_boar-battle-source.png` | `units/monsters/snow_boar-battle.png` | 1152×768 | Heo Tuyết · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/snow_boar-movement-source.png` | `units/monsters/snow_boar-movement.png` | 384×256 | Heo Tuyết · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
+| `units/monsters/phantom_fox-battle-source.png` | `units/monsters/phantom_fox-battle.png` | 1152×768 | Cáo Hồn · monsters · battle 6×4 @192 · view FRONT |
+| `units/monsters/phantom_fox-movement-source.png` | `units/monsters/phantom_fox-movement.png` | 384×256 | Cáo Hồn · monsters · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
 | `units/animals/chicken-battle-source.png` | `units/animals/chicken-battle.png` | 1152×768 | Gà Đồng · animals · battle 6×4 @192 · view FRONT |
 | `units/animals/chicken-movement-source.png` | `units/animals/chicken-movement.png` | 384×256 | Gà Đồng · animals · movement 6×4 @64 · DOWN/LEFT/RIGHT/UP |
 | `units/animals/sheep-battle-source.png` | `units/animals/sheep-battle.png` | 1152×768 | Cừu Bông · animals · battle 6×4 @192 · view FRONT |
