@@ -6,7 +6,6 @@
  * trượt ra ngoài; chân dung là một phần tử duy nhất đổi vị trí bằng transition nên chuyển màn liền mạch.
  */
 
-import skillAtlas from '../../../database-astral-expedition/ui/skill-icons.json';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import type { Socket } from 'socket.io-client';
 import {
@@ -37,6 +36,7 @@ import {
   weaponRefineCost,
   enhanceCost,
   HERO_STYLE_VI,
+  heroKitOf,
   ENHANCE_MAX,
   skillLevelCap,
   skillUnlockLevel,
@@ -55,12 +55,13 @@ import { expeditionApi } from './rpc';
 import { expeditionAssetUrl, outfitPortraitOf, type HeroOutfit } from './store';
 import { CharmIcon, charmSummary } from './progression-ui';
 import { SkillTreeGraph } from './skill-tree-ui';
+import { SkillGlyph } from './skill-glyph';
 import { EquipmentName, isMythicWeapon, WeaponIcon } from './weapon-art';
 import { OwnerTag } from './owner-tag';
 import { EnhancePanel } from './enhance-panel';
 
 export type HeroSub = 'overview' | 'stats' | 'charms' | 'skills' | 'tree' | 'gear';
-export type PageId = 'bag' | 'summon' | 'journal' | 'charms' | 'settings';
+export type PageId = 'bag' | 'summon' | 'journal' | 'charms' | 'settings' | 'survival' | 'quests' | 'bestiary';
 export type MenuRoute =
   | { screen: 'camp' }
   | { screen: 'hero'; heroId: string; sub: HeroSub }
@@ -197,7 +198,8 @@ function StatPanel({ profile, heroId, children }: { profile: ExpeditionProfile; 
   return (
     <section className="ui-statpanel">
       <h2>{def.nameVi} <RarityTag r={def.rarity} /></h2>
-      <p className="ui-sub">{def.titleVi} · {ELEMENT_LABELS_VI[def.element]} · {ROLE_LABELS_VI[def.role]}{HERO_STYLE_VI[def.heroId] ? <b className="hero-style"> · {HERO_STYLE_VI[def.heroId]}</b> : null}</p>
+      <p className="ui-sub">{def.titleVi} · {ELEMENT_LABELS_VI[def.element]} · {ROLE_LABELS_VI[def.role]}{heroKitOf(def.heroId)?.styleVi ?? HERO_STYLE_VI[def.heroId] ? <b className="hero-style"> · {heroKitOf(def.heroId)?.styleVi ?? HERO_STYLE_VI[def.heroId]}</b> : null}</p>
+      {heroKitOf(def.heroId) ? <p className="ui-sub">{heroKitOf(def.heroId)!.descVi}</p> : null}
       <div className="ui-level">
         <span>Cấp độ<b>{inst.level}</b></span>
         <div>
@@ -301,6 +303,9 @@ export function CampScreen(props: Shared & {
           <p className="ui-realm">{realm.nameVi}<small>Gác cổng {gkDone}/{realm.gatekeeperIds.length} · Trùm {profile.clearedBosses.includes(realm.bossAltar.bossId) ? 'đã hạ' : 'chưa hạ'}</small></p>
           {([
             ['journal', 'Hành trình'],
+            ['quests', 'Nhiệm vụ'],
+            ['bestiary', 'Sổ quái vật'],
+            ['survival', 'Trại & sinh tồn'],
             ['bag', 'Túi đồ'],
             ['charms', 'Bùa hộ mệnh'],
             ['summon', 'Triệu hồi'],
@@ -520,22 +525,7 @@ function Overview(props: SubProps) {
   );
 }
 
-export function SkillGlyph({ skill }: { skill: CombatSkillDefinition }) {
-  // icon kỹ năng vẽ riêng (cùng phong cách icon Bùa); thiếu thì dùng hình hiệu ứng cũ
-  const slot = (skillAtlas.positions as Record<string, number[]>)[skill.skillId];
-  if (slot) {
-    const [column, row] = slot;
-    return <span className="ui-glyph skill-icon" aria-hidden="true" data-skill-id={skill.skillId} style={{
-      backgroundImage: skillIconImage,
-      backgroundSize: `${skillAtlas.columns * 100}% ${skillAtlas.rows * 100}%`,
-      backgroundPosition: `${column * 100 / (skillAtlas.columns - 1)}% ${row * 100 / (skillAtlas.rows - 1)}%`,
-    }} />;
-  }
-  const key = `${skill.element.toLowerCase()}_${skill.vfxSpec.beamStyle ?? 'slash'}`;
-  return <span className="ui-glyph" aria-hidden="true" style={{ backgroundImage: `url("${expeditionAssetUrl(`vfx/skills/${key}-effect.png`)}")` }} />;
-}
-
-const skillIconImage = `url("${expeditionAssetUrl('ui/skill-icons.png')}")`;
+export { SkillGlyph };
 
 // ------------------------------------------------------------------ stats
 
@@ -786,7 +776,7 @@ function TreeSub(props: SubProps) {
       <section className="ui-tree-wrap ui-in-left">
         <SkillTreeGraph profile={props.profile} heroId={props.heroId} socket={props.socket} run={props.run} setProfile={props.setProfile} busy={props.busy} />
       </section>
-      <div className="ui-foot"><Keys items={[['Chuột', 'Chọn nút'], ['Esc', 'Quay lại']]} /></div>
+      <div className="ui-foot"><Keys items={[['Chuột', 'Chọn nút'], ['Mũi tên', 'Đi giữa các nút'], ['Esc', 'Quay lại']]} /></div>
     </>
   );
 }

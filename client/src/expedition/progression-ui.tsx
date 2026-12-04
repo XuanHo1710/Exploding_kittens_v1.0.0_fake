@@ -12,17 +12,13 @@ import {
   EXPEDITION_CHARMS,
   EXPEDITION_CHARMS_BY_ID,
   EXPEDITION_HEROES_BY_ID,
-  EXPEDITION_SKILL_TREES,
   EXP_BALANCE,
+  charmForgeCost,
   STAT_LABELS_VI,
-  canUnlockTreeNode,
   charmEffectValueAt,
   charmSlotsAtLevel,
   charmStatsAt,
   formatStatValue,
-  treeNodeCost,
-  treeNodeReqLevel,
-  treePointsUnspent,
   type CharmDef,
   type ExpeditionProfile,
   type StatKey,
@@ -54,71 +50,6 @@ interface Common {
   run: RunFn;
   setProfile: (p: ExpeditionProfile) => void;
   busy: boolean;
-}
-
-export function SkillTreeView({ profile, heroId, socket, run, setProfile, busy }: Common) {
-  const inst = profile.heroes[heroId];
-  const nodes = EXPEDITION_SKILL_TREES[heroId] ?? [];
-  const [selectedId, setSelectedId] = useState<string>();
-  const owned = new Set(inst.treeNodes ?? []);
-  const selected = nodes.find((node) => node.nodeId === selectedId) ?? nodes[0];
-  if (!selected) return null;
-  const selectedOwned = owned.has(selected.nodeId);
-  const access = canUnlockTreeNode(inst, selected.nodeId);
-  const cost = treeNodeCost(inst, selected, selectedOwned);
-  const level = treeNodeReqLevel(inst, selected);
-
-  return (
-    <section className="exp-card exp-skill-tree">
-      <div className="exp-tree-head">
-        <h3>Cây kỹ năng</h3>
-        <span className="exp-tree-points"><b>{treePointsUnspent(inst)}</b> SP</span>
-      </div>
-      <div className="exp-tree-scroll">
-        <div className="exp-tree" role="group" aria-label="Các nhánh kỹ năng">
-          {EXP_BALANCE.skillTree.tierLevels.map((_, index) => (
-            <div key={index} className={`exp-tree-tier ${index === 0 ? 'root' : ''} ${nodes.some((node) => node.tier === index && owned.has(node.nodeId)) ? 'reachable' : ''}`}>
-              {nodes.filter((node) => node.tier === index + 1).map((node) => {
-                const learned = owned.has(node.nodeId);
-                const ready = canUnlockTreeNode(inst, node.nodeId).ok;
-                const state = learned ? 'owned' : ready ? 'ready' : 'locked';
-                return (
-                  <button
-                    key={node.nodeId}
-                    type="button"
-                    className={`exp-tree-node ${state} br-${node.branch}`}
-                    aria-pressed={selected.nodeId === node.nodeId}
-                    aria-label={`${node.nameVi}, ${learned ? 'đã mở' : ready ? 'có thể mở' : 'đang khóa'}`}
-                    title={node.nameVi}
-                    onClick={() => setSelectedId(node.nodeId)}
-                  >
-                    <span className="exp-tree-icon" aria-hidden="true">{node.icon}</span>
-                    <span className="exp-tree-badge" aria-hidden="true">{learned ? '✓' : ready ? treeNodeCost(inst, node) : treeNodeReqLevel(inst, node)}</span>
-                  </button>
-                );
-              })}
-            </div>
-          ))}
-        </div>
-      </div>
-      <div className="exp-tree-detail" aria-live="polite">
-        <div>
-          <b>{selected.nameVi}</b>
-          <small>{selectedOwned ? 'Đã lĩnh hội' : `Lv.${level} · ${cost} SP`}</small>
-          <p>{selected.descVi}</p>
-          {!selectedOwned && !access.ok && <small>{access.reason}</small>}
-        </div>
-        <button type="button" className="exp-tree-unlock" disabled={busy || selectedOwned || !access.ok}
-          onClick={() => void run(() => expeditionApi.unlockTreeNode(socket, heroId, selected.nodeId), setProfile)}>
-          {selectedOwned ? 'Đã mở' : `Mở · ${cost} SP`}
-        </button>
-      </div>
-      {!!inst.treeNodes?.length && <button type="button" className="exp-tree-reset" disabled={busy}
-        onClick={() => void run(() => expeditionApi.resetTree(socket, heroId), setProfile)}>
-        Tẩy cây · {EXP_BALANCE.skillTree.resetCostSeal} ◈
-      </button>}
-    </section>
-  );
 }
 
 export function charmSummary(def: CharmDef, rank: number): string {
@@ -199,7 +130,7 @@ export function CharmSlots({ profile, heroId, socket, run, setProfile, busy }: C
   );
 }
 
-export function CharmsView({ profile }: { profile: ExpeditionProfile }) {
+export function CharmsView({ profile, busy, onForge }: { profile: ExpeditionProfile; busy?: boolean; onForge?: (charmId: string) => void }) {
   const [onlyOwned, setOnlyOwned] = useState(false);
   const [selectedId, setSelectedId] = useState<string>();
   const owners = new Map<string, string>();
@@ -211,6 +142,7 @@ export function CharmsView({ profile }: { profile: ExpeditionProfile }) {
   const selected = entries.find((charm) => charm.charmId === selectedId) ?? entries[0];
   const rank = selected ? owned(selected.charmId)?.rank : undefined;
   const wearer = selected ? owners.get(selected.charmId) : undefined;
+  const forgeCost = selected && rank ? charmForgeCost(profile, selected.charmId) : null;
   return (
     <div className="exp-charms">
       <div className="exp-charm-directory">
@@ -244,6 +176,7 @@ export function CharmsView({ profile }: { profile: ExpeditionProfile }) {
         <p>{selected.descVi}</p>
         {(rank !== undefined && (rank > 1 || selected.stats)) && <em>{charmSummary(selected, rank)}</em>}
         {wearer ? <OwnerTag heroId={wearer} /> : rank ? null : <small className="exp-charm-mystery">Ẩn đâu đó trên hành trình… hãy tiếp tục chiến đấu để tìm ra.</small>}
+        {onForge && forgeCost !== null && <button type="button" disabled={busy || profile.expCrystal < forgeCost} onClick={() => onForge(selected.charmId)}>Rèn lên R{(rank ?? 0) + 1} · {forgeCost} Tinh Thể EXP</button>}
       </aside>}
     </div>
   );

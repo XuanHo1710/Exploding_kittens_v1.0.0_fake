@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   EXPEDITION_HEROES_BY_ID,
   EXPEDITION_REALMS_BY_ID,
+  EXP_BALANCE,
   EXPEDITION_SKILLS_BY_ID,
   EQUIP_SLOT_LABELS_VI,
   ITEM_RARITY_COLORS,
@@ -14,6 +15,7 @@ import {
   formatStatValue,
   expToNextLevel,
   type CharmGain,
+  type ExpeditionDifficulty,
   type ItemInstance,
   type LevelUpReport,
   type RealmMapId,
@@ -22,6 +24,7 @@ import { STAT_SHORT_VI, portraitUrl } from './menu-ui';
 import { CharmIcon } from './progression-ui';
 import { EquipmentName, isMythicWeapon, WeaponIcon } from './weapon-art';
 import './reward-fx.css';
+import './battle-hud.css';
 import { MaterialChip } from './enhance-panel';
 import type { MaterialId } from './shared';
 
@@ -44,6 +47,10 @@ export interface BattleResultData {
   materials?: Record<string, number>;
   levelUps: LevelUpReport[];
   gains: HeroGain[];
+  /** có người đã vượt cấp vùng này nên nhận ít EXP hơn */
+  lowExp?: boolean;
+  /** nhiệm vụ vừa nhích trong trận này */
+  questUpdates?: { questId: string; textVi: string; status: string }[];
 }
 
 const FILL_MS = 1900;
@@ -67,7 +74,7 @@ function stateAt(g: HeroGain, gained: number): { level: number; exp: number; nee
   return { level, exp, need: expToNextLevel(level) };
 }
 
-export function BattleResultScreen({ result, onClose }: { result: BattleResultData; onClose: () => void }) {
+export function BattleResultScreen({ result, difficulty = 'story', onClose }: { result: BattleResultData; difficulty?: ExpeditionDifficulty; onClose: () => void }) {
   const [t, setT] = useState(0);
   const start = useRef(0);
   useEffect(() => {
@@ -96,9 +103,13 @@ export function BattleResultScreen({ result, onClose }: { result: BattleResultDa
   const eased = 1 - (1 - t) ** 3;
   const win = result.outcome === 'victory';
   const gains = useMemo(() => result.gains.map((g) => ({ g, total: totalGain(g) })), [result.gains]);
+  // một nhiệm vụ nhích nhiều lần trong trận: chỉ giữ dòng cuối
+  const quests = useMemo(() => [...new Map((result.questUpdates ?? []).map((q) => [q.questId, q])).values()], [result.questUpdates]);
+  const mats = Object.keys(result.materials ?? {}).length;
+  const dense = win && (quests.length > 0 ? 1 : 0) + (mats > 0 ? 1 : 0) + (result.drops.length + result.charms.length > 0 ? 1 : 0) + (gains.length > 3 ? 1 : 0) >= 2;
 
   return (
-    <div className={`ui-result ${win ? 'win' : 'lose'}`} role="dialog" aria-label={win ? 'Chiến thắng' : 'Thất bại'}>
+    <div className={`ui-result bh-res ${win ? 'win' : 'lose'} ${dense ? 'dense' : ''}`} role="dialog" aria-label={win ? 'Chiến thắng' : 'Thất bại'}>
       <div className="ui-result-title">
         <i />
         <h1>{win ? 'Chiến thắng' : 'Thất bại'}</h1>
@@ -107,14 +118,16 @@ export function BattleResultScreen({ result, onClose }: { result: BattleResultDa
       {win ? (
         <div className="ui-result-rewards">
           <span><b>+{Math.round(result.expReward * eased)}</b><small>EXP</small></span>
+          <span><b>+1</b><small>Tàn lửa</small></span>
           {result.sealReward > 0 && <span><b>+{Math.round(result.sealReward * eased)}</b><small>Ấn Tinh Tú ◈</small></span>}
           {result.firstClear && <span className="hl"><b>Lần đầu</b><small>hạ gục</small></span>}
           {result.unlockedMapId && <span className="hl"><b>{EXPEDITION_REALMS_BY_ID[result.unlockedMapId]?.nameVi}</b><small>vùng đất mới</small></span>}
         </div>
       ) : (
-        <p className="ui-result-note">Đội hình đã gục ngã và được đưa về trạm nghỉ gần nhất. Cộng điểm, nâng kỹ năng hoặc đổi trang bị rồi thử lại.</p>
+        <p className="ui-result-note">Đội hình đã gục ngã và được đưa về trạm nghỉ gần nhất. Cộng điểm, nâng kỹ năng hoặc đổi trang bị rồi thử lại.{difficulty !== 'story' && ` Thấy khó quá? Vào Cài đặt, mục Độ khó, ${difficulty === 'custom' ? 'kéo thanh hoặc chọn mức Cốt truyện' : `chọn mức ${difficulty === 'hard' ? 'Chuẩn' : 'Cốt truyện'}`}. Phần thưởng không đổi.`}</p>
       )}
 
+      {win && result.lowExp && <p className="ui-result-note">Cấp của đội đã cao hơn vùng này nên EXP chỉ còn {Math.round(EXP_BALANCE.level.overLevelShare * 100)}%. Đi tiếp vùng mới sẽ nhận đủ.</p>}
       <div className="ui-result-party">
         {gains.map(({ g, total }, i) => {
           const local = Math.max(0, Math.min(1, eased * 1.15 - i * 0.05));
@@ -142,7 +155,13 @@ export function BattleResultScreen({ result, onClose }: { result: BattleResultDa
         })}
       </div>
 
-      {win && Object.keys(result.materials ?? {}).length > 0 && (
+      {quests.length > 0 && (
+        <section className="bh-quests" aria-label="Nhiệm vụ">
+          <h3>Nhiệm vụ</h3>
+          <ul>{quests.map((q) => <li key={q.questId} className={q.status === 'done' || q.status === 'ready' ? 'done' : ''}>{q.textVi}</li>)}</ul>
+        </section>
+      )}
+      {win && mats > 0 && (
         <section className={`ui-result-mats ${t >= 1 ? 'show' : ''}`} aria-label="Nguyên liệu">
           <h3>Nguyên liệu cường hoá</h3>
           <div>{(Object.entries(result.materials ?? {}) as [MaterialId, number][]).map(([id, n]) => <MaterialChip key={id} id={id} have={n} />)}</div>

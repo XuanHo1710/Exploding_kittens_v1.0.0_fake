@@ -1,0 +1,41 @@
+/* Icon kỹ năng (atlas ui/skill-icons.png, ô 96 px, khung vẽ sẵn trong ảnh). Cỡ mặc định do ui.css đặt (.ui-glyph.skill-icon). */
+
+/* Ảnh vẽ ở 96 px và luôn hiện nhỏ hơn: thu mượt cho rõ nét, chỉ giữ pixel thô ở cỡ lớn */
+.ui-glyph.skill-icon { background-repeat: no-repeat; image-rendering: auto; }
+.ui-glyph.skill-icon.skill-icon--sm { width: 2.8cqh; height: 2.8cqh; }
+.ui-glyph.skill-icon.skill-icon--md { width: 4.6cqh; height: 4.6cqh; }
+.ui-glyph.skill-icon.skill-icon--lg { width: 8cqh; height: 8cqh; image-rendering: pixelated; }
+
+/* Tuyệt kỹ: quầng vàng nhẹ và một vệt sáng quét qua, chỉ hiện trên hình icon */
+.ui-glyph.skill-icon.skill-icon--ultimate {
+  position: relative;
+  filter: drop-shadow(0 .2cqh .3cqh rgba(0, 0, 0, .5)) drop-shadow(0 0 .45cqh rgba(255, 210, 110, .45));
+}
+.ui-glyph.skill-icon.skill-icon--ultimate::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(115deg, transparent 38%, rgba(255, 248, 214, .7) 48%, rgba(255, 255, 255, .9) 50%, rgba(255, 248, 214, .7) 52%, transparent 62%);
+  background-size: 320% 100%;
+  background-repeat: no-repeat;
+  -webkit-mask-image: var(--skill-img);
+  mask-image: var(--skill-img);
+  -webkit-mask-size: var(--skill-size);
+  mask-size: var(--skill-size);
+  -webkit-mask-position: var(--skill-pos);
+  mask-position: var(--skill-pos);
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  mix-blend-mode: screen;
+  animation: skill-ult-shine 3.6s ease-in-out infinite;
+}
+@keyframes skill-ult-shine {
+  0% { background-position: 130% 0; opacity: 0; }
+  8% { opacity: 1; }
+  45% { background-position: -30% 0; opacity: 1; }
+  52%, 100% { background-position: -30% 0; opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ui-glyph.skill-icon.skill-icon--ultimate::after { animation: none; opacity: 0; }
+}

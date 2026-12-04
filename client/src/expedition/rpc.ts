@@ -27,6 +27,13 @@ import {
   EXP_EVT_TREE_UNLOCK,
   EXP_EVT_TREE_RESET,
   EXP_EVT_STORY_SEEN,
+  EXP_EVT_SURVIVAL,
+  EXP_EVT_QUEST,
+  EXP_EVT_ENTER_ZONE,
+  EXP_EVT_SOLVE_PUZZLE,
+  EXP_EVT_FAST_TRAVEL,
+  type PuzzleAttempt,
+  type QuestUpdate,
   type CharmGain,
   type EncounterKind,
   type BattleSessionState,
@@ -36,6 +43,7 @@ import {
   type RealmMapId,
   type SummonResultItem,
   type TurnActionRecord,
+  type CustomDifficulty,
 } from '../../../shared/src';
 
 type GatewayAck<T> = { ok: true; result: T } | { ok: false; error?: string };
@@ -62,6 +70,8 @@ function callGateway<T>(socket: Socket | null, event: string, payload?: unknown)
   });
 }
 
+export interface ZoneReply { profile: ExpeditionProfile; messageVi?: string; reward?: { seal: number; crystal: number }; first?: boolean; questUpdates: QuestUpdate[] }
+
 export const expeditionApi = {
   loadProfile(socket: Socket | null) {
     return callGateway<{ profile: ExpeditionProfile; activeBattle: BattleSessionState | null }>(
@@ -71,15 +81,15 @@ export const expeditionApi = {
   },
 
   reachAnchor(socket: Socket | null, mapId: RealmMapId, anchorId: string) {
-    return callGateway<ExpeditionProfile>(socket, EXP_EVT_REACH_ANCHOR, { mapId, anchorId });
+    return callGateway<ExpeditionProfile & { questUpdates?: QuestUpdate[] }>(socket, EXP_EVT_REACH_ANCHOR, { mapId, anchorId });
   },
 
   openChest(socket: Socket | null, mapId: RealmMapId, chestId: string) {
-    return callGateway<ExpeditionProfile>(socket, EXP_EVT_OPEN_CHEST, { mapId, chestId });
+    return callGateway<ExpeditionProfile & { questUpdates?: QuestUpdate[] }>(socket, EXP_EVT_OPEN_CHEST, { mapId, chestId });
   },
 
   warpRealm(socket: Socket | null, fromMapId: RealmMapId, toMapId: RealmMapId) {
-    return callGateway<ExpeditionProfile>(socket, EXP_EVT_WARP_REALM, { fromMapId, toMapId });
+    return callGateway<ExpeditionProfile & { questUpdates?: QuestUpdate[] }>(socket, EXP_EVT_WARP_REALM, { fromMapId, toMapId });
   },
 
   startBattle(socket: Socket | null, encounterKind: EncounterKind, targetId: string, mapId: RealmMapId) {
@@ -101,6 +111,7 @@ export const expeditionApi = {
       charms?: CharmGain[];
       materials?: Record<string, number>;
       levelUps: LevelUpReport[];
+      questUpdates?: QuestUpdate[];
       profile: ExpeditionProfile;
     }>(socket, EXP_EVT_BATTLE_COMMIT, {
       battleId,
@@ -126,7 +137,7 @@ export const expeditionApi = {
 
   upgradeHero(
     socket: Socket | null,
-    params: { heroId: string; kind: 'level' | 'skill' | 'exchange_seal' | 'loadout' | 'difficulty' | 'awaken'; skillId?: string; skillIds?: string[]; difficulty?: string; expectedRank?: number },
+    params: { heroId: string; kind: 'level' | 'skill' | 'exchange_seal' | 'loadout' | 'difficulty' | 'awaken' | 'charm_forge'; skillId?: string; skillIds?: string[]; difficulty?: string; custom?: CustomDifficulty; charmId?: string; expectedRank?: number },
   ) {
     return callGateway<ExpeditionProfile>(socket, EXP_EVT_UPGRADE_HERO, params);
   },
@@ -181,6 +192,24 @@ export const expeditionApi = {
 
   resetTree(socket: Socket | null, heroId: string) {
     return callGateway<ExpeditionProfile>(socket, EXP_EVT_TREE_RESET, { heroId });
+  },
+
+  survival(socket: Socket | null, body: Record<string, unknown>) {
+    return callGateway<{ profile: ExpeditionProfile; messageVi?: string; gained: Record<string, number>; questUpdates: QuestUpdate[] }>(socket, EXP_EVT_SURVIVAL, body);
+  },
+
+  quest(socket: Socket | null, body: Record<string, unknown>) {
+    return callGateway<{ profile: ExpeditionProfile; messageVi?: string; questUpdates: QuestUpdate[] }>(socket, EXP_EVT_QUEST, body);
+  },
+
+  enterZone(socket: Socket | null, portalId: string) {
+    return callGateway<ZoneReply>(socket, EXP_EVT_ENTER_ZONE, { portalId });
+  },
+  solvePuzzle(socket: Socket | null, attempt: PuzzleAttempt) {
+    return callGateway<ZoneReply>(socket, EXP_EVT_SOLVE_PUZZLE, attempt);
+  },
+  fastTravel(socket: Socket | null, anchorId: string) {
+    return callGateway<ZoneReply>(socket, EXP_EVT_FAST_TRAVEL, { anchorId });
   },
 
   markStorySeen(socket: Socket | null, sceneId: string) {

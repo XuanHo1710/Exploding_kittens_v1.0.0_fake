@@ -1,0 +1,35 @@
+/* Chọn độ khó. Đơn vị cqh theo .ui-stage. */
+.df { display: grid; gap: 1.2cqh; padding: 1cqh 2cqh; box-shadow: inset 0 -1px 0 var(--line, rgba(236, 227, 207, .26)); }
+.df h3 { display: flex; align-items: baseline; justify-content: space-between; gap: 2cqh; font-size: 2.3cqh; }
+.df-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1cqh; }
+.exp-root .ui-stage .df-cards button { position: relative; display: grid; gap: .3cqh; align-content: start; padding: 1.1cqh 1.3cqh; text-align: left; background: rgba(17, 16, 22, .8); box-shadow: inset 0 0 0 1px var(--line, rgba(236, 227, 207, .26)); transition: background .12s, box-shadow .12s; }
+.exp-root .ui-stage .df-cards button:hover:not(:disabled) { background: rgba(38, 34, 42, .9); }
+.exp-root .ui-stage .df-cards button.on { background: #241c14; box-shadow: inset 0 0 0 .22cqh var(--gold, #c9a45c); }
+.df-cards b { font-size: 2.2cqh; font-weight: 600; }
+.df-cards small { font: 1.5cqh var(--sans, sans-serif); color: var(--paper-dim, #a79f90); }
+.df-cards i { font: normal 600 1.4cqh var(--sans, sans-serif); color: var(--gold-hi, #f2d896); }
+.df-desc { margin: 0; font-size: 2cqh; color: var(--paper, #ece3cf); }
+.df-sliders { display: grid; gap: .9cqh; }
+.exp-root .ui-stage .df-sliders label { display: grid; grid-template-columns: 30% 34% 1fr; align-items: center; gap: 1.4cqh; padding: .3cqh 0; box-shadow: none; }
+.df-sliders label b { font-size: 1.9cqh; font-weight: 600; }
+.df-sliders label span { font: 1.6cqh var(--sans, sans-serif); color: var(--gold-hi, #f2d896); font-variant-numeric: tabular-nums; }
+.df-sliders input[type='range'] { width: 100%; min-height: 3cqh; accent-color: var(--gold, #c9a45c); cursor: pointer; }
+.df-sliders input:focus-visible { outline: 1px solid var(--gold-hi, #f2d896); outline-offset: .3cqh; }
+.df-copy { display: flex; align-items: center; gap: 1cqh; margin: 0; font: 1.6cqh var(--sans, sans-serif); color: var(--paper-dim, #a79f90); }
+.exp-root .ui-stage .df-copy button { padding: .4cqh 1.1cqh; font: 1.6cqh var(--sans, sans-serif); box-shadow: inset 0 0 0 1px var(--line, rgba(236, 227, 207, .26)); }
+.exp-root .ui-stage .df-copy button:hover:not(:disabled) { color: var(--gold-hi, #f2d896); }
+.exp-root .ui-stage .df-apply { justify-self: start; padding: .9cqh 2.4cqh; font-size: 2.1cqh; color: #14100f; background: var(--gold, #c9a45c); }
+.exp-root .ui-stage .df-apply:hover:not(:disabled) { background: var(--gold-hi, #f2d896); }
+.exp-root .ui-stage .df-apply:disabled { opacity: .5; }
+
+.df-veil { position: absolute; inset: 0; z-index: 60; display: grid; place-items: center; background: rgba(5, 4, 8, .84); }
+.df-sheet { display: grid; gap: 1.8cqh; width: min(128cqh, 92%); max-height: 92%; overflow: auto; padding: 4cqh 5cqh; background: #110d12; box-shadow: inset 0 0 0 .25cqh #060509, inset 0 0 0 .5cqh #7a5a3a, 0 1cqh 5cqh #000; }
+.df-sheet h2 { font-size: 4.6cqh; }
+.df-sheet > p { margin: 0; font-size: 2.2cqh; color: var(--paper-dim, #a79f90); }
+.exp-root .ui-stage .df-cards.big button { padding: 1.8cqh 1.8cqh 2cqh; min-height: 17cqh; }
+.df-cards.big b { font-size: 2.7cqh; }
+.df-cards.big span { margin-top: .6cqh; font-size: 1.9cqh; line-height: 1.3; }
+
+@container (max-width: 700px) {
+  .df-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

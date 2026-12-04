@@ -1,0 +1,263 @@
+/* Cây kỹ năng (đợt 013): icon vẽ riêng cho từng nút, đường nối phát sáng, dòng sáng chạy trên nhánh đã mở,
+   nhãn tầng, nhãn nhánh, ô chi tiết có icon lớn. Mọi luật đều bắt đầu bằng `.exp-root .ui-stage .st-tree`
+   để đè các luật `.ui-tg*` cũ trong ui.css, dù file nào nạp trước. Kích thước dùng cqh như phần còn lại. */
+
+.exp-root .ui-stage .st-tree {
+  --t1: 224 162 100;
+  --t2: 196 204 218;
+  --t3: 118 214 162;
+  --t4: 112 172 242;
+  --t5: 200 146 242;
+  --t6: 255 216 98;
+  --bc: 242 216 150;
+}
+.exp-root .ui-stage .st-tree .br-A { --bc: 255 130 120; }
+.exp-root .ui-stage .st-tree .br-B { --bc: 130 190 255; }
+.exp-root .ui-stage .st-tree .br-C { --bc: 206 150 255; }
+.exp-root .ui-stage .st-tree .br-R { --bc: 255 214 140; }
+
+/* ------------------------------------------------------------------ đầu trang: tiêu đề, điểm, chú thích */
+.exp-root .ui-stage .st-tree .st-head { align-items: center; flex-wrap: wrap; gap: 1cqh 2.6cqh; }
+.exp-root .ui-stage .st-tree .st-sp.has b { text-shadow: 0 0 1.2cqh rgba(242, 216, 150, .75); animation: st-sp-glow 2.4s ease-in-out infinite; }
+@keyframes st-sp-glow { 50% { text-shadow: 0 0 2.2cqh rgba(255, 226, 150, 1); } }
+.exp-root .ui-stage .st-tree .st-legend {
+  display: flex;
+  gap: 2cqh;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: 1.45cqh var(--sans);
+  color: var(--paper-dim);
+}
+.exp-root .ui-stage .st-tree .st-legend li { display: flex; align-items: center; gap: .7cqh; }
+.exp-root .ui-stage .st-tree .st-legend li::before { content: ''; width: 1.1cqh; height: 1.1cqh; rotate: 45deg; }
+.exp-root .ui-stage .st-tree .st-legend .owned::before { background: var(--gold-hi); box-shadow: 0 0 .9cqh rgba(242, 216, 150, .85); }
+.exp-root .ui-stage .st-tree .st-legend .ready::before { box-shadow: inset 0 0 0 .22cqh var(--gold-hi), 0 0 .8cqh rgba(242, 216, 150, .6); animation: st-legend-pulse 1.7s ease-in-out infinite; }
+.exp-root .ui-stage .st-tree .st-legend .locked::before { background: #34303b; box-shadow: inset 0 0 0 1px #5d5866; }
+@keyframes st-legend-pulse { 50% { box-shadow: inset 0 0 0 .22cqh #fff2c8, 0 0 1.4cqh rgba(255, 226, 150, 1); } }
+
+.exp-root .ui-stage .st-tree .st-grid { margin-top: .4cqh; }
+
+/* ------------------------------------------------------------------ dải tầng và nhãn tầng */
+.exp-root .ui-stage .st-tree .st-band {
+  position: absolute;
+  translate: -50% 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: .15cqh;
+  padding-top: .6cqh;
+  border-radius: 1.4cqh 1.4cqh 0 0;
+  background: linear-gradient(180deg, rgb(var(--tc) / .16), rgb(var(--tc) / .05) 20%, rgb(var(--tc) / .02) 70%, transparent);
+  box-shadow: inset 0 1px 0 rgb(var(--tc) / .55), inset 1px 0 0 rgb(var(--tc) / .06), inset -1px 0 0 rgb(var(--tc) / .06);
+  pointer-events: none;
+  transition: opacity .3s, filter .3s;
+}
+.exp-root .ui-stage .st-tree .st-band.t1 { --tc: var(--t1); }
+.exp-root .ui-stage .st-tree .st-band.t2 { --tc: var(--t2); }
+.exp-root .ui-stage .st-tree .st-band.t3 { --tc: var(--t3); }
+.exp-root .ui-stage .st-tree .st-band.t4 { --tc: var(--t4); }
+.exp-root .ui-stage .st-tree .st-band.t5 { --tc: var(--t5); }
+.exp-root .ui-stage .st-tree .st-band.t6 { --tc: var(--t6); }
+.exp-root .ui-stage .st-tree .st-band b {
+  font: 600 1.9cqh var(--serif);
+  font-variant: small-caps;
+  letter-spacing: .14em;
+  color: rgb(var(--tc));
+  text-shadow: 0 0 1cqh rgb(var(--tc) / .55), 0 .15cqh 0 #000;
+}
+.exp-root .ui-stage .st-tree .st-band small { font: 1.25cqh var(--sans); color: var(--paper-dim); letter-spacing: .03em; }
+.exp-root .ui-stage .st-tree .st-band.held { background: linear-gradient(180deg, rgb(var(--tc) / .26), rgb(var(--tc) / .08) 22%, rgb(var(--tc) / .03) 70%, transparent); }
+.exp-root .ui-stage .st-tree .st-band.shut { filter: saturate(.2); opacity: .6; }
+.exp-root .ui-stage .st-tree .st-band.shut small { color: #8a8478; }
+
+/* ------------------------------------------------------------------ tên nhánh ở cuối mỗi làn */
+.exp-root .ui-stage .st-tree .st-lane {
+  position: absolute;
+  translate: 0 -50%;
+  display: grid;
+  gap: .25cqh;
+  padding: .6cqh .4cqh .6cqh 1.2cqh;
+  border-left: .35cqh solid rgb(var(--bc));
+  background: linear-gradient(90deg, rgb(var(--bc) / .16), transparent 90%);
+  pointer-events: none;
+}
+.exp-root .ui-stage .st-tree .st-lane b { font: 600 1.75cqh var(--serif); font-variant: small-caps; letter-spacing: .05em; color: rgb(var(--bc)); }
+.exp-root .ui-stage .st-tree .st-lane small { font: 1.2cqh/1.3 var(--sans); color: var(--paper-dim); }
+
+/* ------------------------------------------------------------------ đường nối */
+.exp-root .ui-stage .st-tree .st-edge line { fill: none; stroke-linecap: round; }
+.exp-root .ui-stage .st-tree .st-edge .groove { stroke: rgba(4, 3, 8, .72); stroke-width: 10; }
+.exp-root .ui-stage .st-tree .st-edge .core { stroke: rgb(var(--bc) / .22); stroke-width: 3.5; }
+.exp-root .ui-stage .st-tree .st-edge.dash .core { stroke-dasharray: 10 9; }
+.exp-root .ui-stage .st-tree .st-edge.next .core { stroke: rgba(242, 216, 150, .5); stroke-width: 4; }
+.exp-root .ui-stage .st-tree .st-edge.next .flow { stroke: rgba(255, 240, 200, .9); stroke-width: 3; stroke-dasharray: 4 22; animation: st-flow-next 1.6s linear infinite; }
+.exp-root .ui-stage .st-tree .st-edge.on .groove { stroke: rgba(48, 30, 8, .8); stroke-width: 12; }
+.exp-root .ui-stage .st-tree .st-edge.on .core { stroke: var(--gold); stroke-width: 5.5; stroke-dasharray: none; filter: drop-shadow(0 0 .6cqh rgba(242, 216, 150, .75)); }
+.exp-root .ui-stage .st-tree .st-edge.on .flow { stroke: #fff7dc; stroke-width: 3; stroke-dasharray: 10 40; animation: st-flow 1.3s linear infinite; filter: drop-shadow(0 0 .4cqh #fff4cc); }
+@keyframes st-flow { to { stroke-dashoffset: -50; } }
+@keyframes st-flow-next { to { stroke-dashoffset: -26; } }
+
+/* ------------------------------------------------------------------ nút */
+.exp-root .ui-stage .st-tree .st-node {
+  width: 7.2cqh;
+  height: 7.2cqh;
+  z-index: 1;
+  animation: st-pop .45s cubic-bezier(.2, .8, .2, 1) both;
+}
+.exp-root .ui-stage .st-tree .st-node.skill { width: 8.4cqh; height: 8.4cqh; }
+.exp-root .ui-stage .st-tree .st-node.root { width: 10cqh; height: 10cqh; }
+@keyframes st-pop { from { opacity: 0; scale: .5; } 70% { scale: 1.06; } }
+
+.exp-root .ui-stage .st-tree .st-node .face {
+  inset: 0;
+  opacity: 1;
+  transform: none;
+  background: none;
+  border: 0;
+  box-shadow: none;
+  filter: none;
+  transition: transform .18s cubic-bezier(.2, .8, .2, 1), filter .2s;
+}
+.exp-root .ui-stage .st-tree .st-node .face > * { transform: none; }
+.exp-root .ui-stage .st-tree .st-icon { display: block; width: 100%; height: 100%; background-repeat: no-repeat; image-rendering: pixelated; }
+.exp-root .ui-stage .st-tree .st-fallback { font-style: normal; font-size: 3.2cqh; color: var(--paper); }
+
+/* quầng sáng sau nút: đã mở thì sáng đều, mở được thì nhịp sáng */
+.exp-root .ui-stage .st-tree .st-node::before {
+  content: '';
+  position: absolute;
+  inset: -1.5cqh;
+  border-radius: 50%;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(closest-side, rgba(255, 228, 156, .7), rgba(255, 200, 110, .22) 62%, transparent);
+  transition: opacity .2s;
+}
+.exp-root .ui-stage .st-tree .st-node.owned::before { opacity: .42; }
+.exp-root .ui-stage .st-tree .st-node.ready::before { animation: st-pulse 1.7s ease-in-out infinite; }
+.exp-root .ui-stage .st-tree .st-node.ready .face { animation: st-breathe 1.7s ease-in-out infinite; }
+@keyframes st-pulse { 0%, 100% { opacity: .22; scale: .86; } 50% { opacity: .95; scale: 1.1; } }
+@keyframes st-breathe { 50% { filter: brightness(1.2) drop-shadow(0 0 .5cqh rgba(255, 230, 160, .9)); } }
+
+/* khoá: tối và nhạt màu, vẫn chọn được để xem cần gì */
+.exp-root .ui-stage .st-tree .st-node.locked .face { filter: grayscale(.85) brightness(.48); }
+.exp-root .ui-stage .st-tree .st-node.locked:hover .face { filter: grayscale(.55) brightness(.72); }
+
+/* rê chuột: nhấc nhẹ lên; bấm: lún xuống */
+.exp-root .ui-stage .st-tree .st-node:hover .face { transform: translateY(-.35cqh) scale(1.07); }
+.exp-root .ui-stage .st-tree .st-node.owned:hover .face { filter: brightness(1.15); }
+.exp-root .ui-stage .st-tree .st-node:active .face { transform: scale(.95); transition-duration: .06s; }
+
+/* chọn: bốn góc ngoặc vàng; bàn phím: ngoặc xanh nhạt, khẽ thở */
+.exp-root .ui-stage .st-tree .st-node::after {
+  --c: var(--gold-hi);
+  content: '';
+  position: absolute;
+  inset: -.8cqh;
+  pointer-events: none;
+  opacity: 0;
+  background:
+    linear-gradient(var(--c), var(--c)) left top / 1.8cqh .3cqh,
+    linear-gradient(var(--c), var(--c)) left top / .3cqh 1.8cqh,
+    linear-gradient(var(--c), var(--c)) right top / 1.8cqh .3cqh,
+    linear-gradient(var(--c), var(--c)) right top / .3cqh 1.8cqh,
+    linear-gradient(var(--c), var(--c)) left bottom / 1.8cqh .3cqh,
+    linear-gradient(var(--c), var(--c)) left bottom / .3cqh 1.8cqh,
+    linear-gradient(var(--c), var(--c)) right bottom / 1.8cqh .3cqh,
+    linear-gradient(var(--c), var(--c)) right bottom / .3cqh 1.8cqh;
+  background-repeat: no-repeat;
+  filter: drop-shadow(0 0 .4cqh var(--c));
+  transition: opacity .15s, inset .2s;
+}
+.exp-root .ui-stage .st-tree .st-node.sel::after { opacity: 1; }
+.exp-root .ui-stage .st-tree .st-node:focus-visible { outline: none; }
+.exp-root .ui-stage .st-tree .st-node:focus-visible::after { --c: #a6ecff; opacity: 1; inset: -1.1cqh; animation: st-bracket .9s ease-in-out infinite alternate; }
+@keyframes st-bracket { to { inset: -1.45cqh; } }
+
+/* nhãn dưới nút: giá điểm (mở được) hoặc cấp cần đạt (khoá) */
+.exp-root .ui-stage .st-tree .st-node em {
+  bottom: -1.5cqh;
+  z-index: 2;
+  padding: .15cqh .7cqh;
+  border-radius: .4cqh;
+  font: 700 1.25cqh var(--sans);
+  color: #a49d90;
+  background: rgba(7, 7, 10, .92);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.exp-root .ui-stage .st-tree .st-node.ready em { color: #1d1608; background: linear-gradient(180deg, #ffe9ad, #d6a64c); box-shadow: 0 0 1cqh rgba(242, 216, 150, .6); }
+
+/* nút kỹ năng: huy chương tròn (icon kỹ năng do skill-glyph vẽ) */
+.exp-root .ui-stage .st-tree .st-node.skill .face,
+.exp-root .ui-stage .st-tree .st-node.root .face {
+  border-radius: 50%;
+  background: radial-gradient(circle at 36% 30%, #302a3b, #0e0c13 72%);
+  box-shadow: inset 0 0 0 .3cqh #07070a, inset 0 0 0 .55cqh rgba(236, 227, 207, .32), 0 .4cqh .9cqh rgba(0, 0, 0, .6);
+}
+.exp-root .ui-stage .st-tree .st-node.skill.owned .face,
+.exp-root .ui-stage .st-tree .st-node.root.owned .face {
+  box-shadow: inset 0 0 0 .3cqh #07070a, inset 0 0 0 .6cqh var(--gold), 0 0 1.6cqh rgba(242, 216, 150, .35);
+}
+.exp-root .ui-stage .st-tree .st-node.root.owned .face { box-shadow: inset 0 0 0 .3cqh #07070a, inset 0 0 0 .75cqh var(--gold-hi), 0 0 2.4cqh rgba(242, 216, 150, .5); }
+.exp-root .ui-stage .st-tree .st-node .face .ui-glyph { width: 68%; height: 68%; transform: none; border: 0; }
+
+/* ------------------------------------------------------------------ ô chi tiết */
+.exp-root .ui-stage .st-tree .st-detail {
+  gap: 1.2cqh;
+  background: linear-gradient(180deg, rgba(22, 18, 28, .95), rgba(9, 8, 12, .95));
+  box-shadow: inset 0 0 0 1px var(--line), inset 0 .35cqh 0 rgb(var(--bc) / .6), 0 1cqh 3cqh rgba(0, 0, 0, .55);
+}
+.exp-root .ui-stage .st-tree .st-detail .kind { color: rgb(var(--bc)); }
+.exp-root .ui-stage .st-tree .st-detail h2 { margin: .3cqh 0 0; }
+.exp-root .ui-stage .st-tree .st-detail-head { display: grid; grid-template-columns: 12cqh 1fr; gap: 2cqh; align-items: center; }
+.exp-root .ui-stage .st-tree .st-detail-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 12cqh;
+  height: 12cqh;
+  animation: st-pop .4s cubic-bezier(.2, .8, .2, 1) both;
+}
+.exp-root .ui-stage .st-tree .st-detail-icon::before {
+  content: '';
+  position: absolute;
+  inset: -1.6cqh;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgb(var(--bc) / .4), transparent);
+  pointer-events: none;
+}
+.exp-root .ui-stage .st-tree .st-detail-icon > * { position: relative; }
+.exp-root .ui-stage .st-tree .st-detail-icon.locked > * { filter: grayscale(.7) brightness(.62); }
+.exp-root .ui-stage .st-tree .st-detail-icon.skill {
+  border-radius: 50%;
+  background: radial-gradient(circle at 36% 30%, #302a3b, #0e0c13 72%);
+  box-shadow: inset 0 0 0 .35cqh #07070a, inset 0 0 0 .7cqh var(--gold), 0 0 2cqh rgba(242, 216, 150, .3);
+}
+.exp-root .ui-stage .st-tree .st-detail-icon.skill.locked { box-shadow: inset 0 0 0 .35cqh #07070a, inset 0 0 0 .7cqh #5d5866; }
+.exp-root .ui-stage .st-tree .st-detail-icon .ui-glyph { width: 8cqh; height: 8cqh; transform: none; border: 0; }
+.exp-root .ui-stage .st-tree .st-state.owned b { color: #a8eaa0; }
+.exp-root .ui-stage .st-tree .st-state.ready b { color: var(--gold-hi); }
+.exp-root .ui-stage .st-tree .st-state.locked b { color: #8d867a; }
+.exp-root .ui-stage .st-tree .st-reason { color: #eab68a; }
+.exp-root .ui-stage .st-tree .st-unlock:not(:disabled) { color: var(--gold-hi); }
+.exp-root .ui-stage .st-tree .st-unlock:not(:disabled) span { text-shadow: 0 0 1cqh rgba(242, 216, 150, .6); }
+.exp-root .ui-stage .st-tree .st-unlock:disabled { opacity: .45; filter: grayscale(1); cursor: not-allowed; }
+
+/* ------------------------------------------------------------------ giảm chuyển động */
+@media (prefers-reduced-motion: reduce) {
+  .exp-root .ui-stage .st-tree .st-node,
+  .exp-root .ui-stage .st-tree .st-node::before,
+  .exp-root .ui-stage .st-tree .st-node::after,
+  .exp-root .ui-stage .st-tree .st-node .face,
+  .exp-root .ui-stage .st-tree .st-edge .flow,
+  .exp-root .ui-stage .st-tree .st-detail,
+  .exp-root .ui-stage .st-tree .st-detail-icon,
+  .exp-root .ui-stage .st-tree .st-legend li::before,
+  .exp-root .ui-stage .st-tree .st-sp b { animation: none; transition: none; }
+  .exp-root .ui-stage .st-tree .st-node.ready::before { opacity: .7; }
+  .exp-root .ui-stage .st-tree .st-node.ready .face { filter: brightness(1.12); }
+  .exp-root .ui-stage .st-tree .st-node:hover .face { transform: none; }
+  .exp-root .ui-stage .st-tree .st-edge.on .flow { stroke-dasharray: none; stroke: rgba(255, 247, 220, .5); stroke-width: 2; }
+  .exp-root .ui-stage .st-tree .st-edge.next .flow { stroke-dasharray: 4 8; }
+}

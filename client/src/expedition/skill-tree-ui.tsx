@@ -1,11 +1,15 @@
 /**
  * Cây kỹ năng dạng sơ đồ: kỹ năng (đòn thường, chủ động, tuyệt kỹ, nội tại, kỹ năng phụ) và các nút cường hóa
- * nối với nhau bằng đường thẳng. Gốc là đòn thường; ba làn A / B / C chạy qua 6 tầng; kỹ năng treo phía trên làn,
+ * nối với nhau bằng đường sáng. Gốc là đòn thường; ba làn A / B / C chạy qua 6 tầng; kỹ năng treo phía trên làn,
  * nối vào tầng cường hóa của chính nó; kỹ năng phụ xếp thành chuỗi phía dưới theo cấp mở khóa.
+ * Mỗi nút cường hóa có icon vẽ riêng (atlas ui/tree-icons.png, tools/expedition/export_tree_icons.py):
+ * khung đổi màu theo tầng, nền ánh màu theo nhánh. Giao diện nằm trong skill-tree.css.
+ * Bàn phím: Tab hoặc phím mũi tên để đi giữa các nút, Enter để chọn.
  */
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { Socket } from 'socket.io-client';
+import treeAtlas from '../../../database-astral-expedition/ui/tree-icons.json';
 import {
   ELEMENT_LABELS_VI,
   EXPEDITION_HEROES_BY_ID,
@@ -26,13 +30,43 @@ import {
 } from './shared';
 import { expeditionApi } from './rpc';
 import { SkillGlyph } from './menu-ui';
+import { expeditionAssetUrl } from './store';
+import './skill-tree.css';
 
 type RunFn = <T>(fn: () => Promise<T>, onOk?: (r: T) => void) => Promise<void>;
+type Branch = 'R' | 'A' | 'B' | 'C';
 
 const GX = 150; // khoảng cách cột (đơn vị sơ đồ; 10 đơn vị = 1cqh)
 const GY = 106;
 const PAD = 60;
 const LANE_ROW = { A: 2, C: 3, B: 4, R: 3 } as const;
+const BAND_W = 124; // dải nền của mỗi tầng
+const BAND_BOTTOM = PAD + 4.62 * GY;
+const LANE_LABEL_X = PAD + 6 * GX + 50;
+const LANE_LABEL_W = 132;
+
+const TIER_ROMAN = ['I', 'II', 'III', 'IV', 'V', 'VI'];
+const BRANCH_INFO: Readonly<Record<Branch, { name: string; hint: string }>> = {
+  R: { name: 'Gốc', hint: 'Mở đầu cây' },
+  A: { name: 'Nhánh Công', hint: 'Đánh mạnh hơn' },
+  B: { name: 'Nhánh Mưu', hint: 'Ít AP, thêm hiệu ứng, trâu hơn' },
+  C: { name: 'Nhánh Kỹ', hint: 'Lối đánh riêng, nhanh nhẹn' },
+};
+
+const treeIconSlots = treeAtlas.positions as Readonly<Record<string, number[]>>;
+const treeIconImage = `url("${expeditionAssetUrl('ui/tree-icons.png')}")`;
+
+/** Icon vẽ riêng của một nút cường hóa; thiếu trong atlas thì hiện ký tự dự phòng. */
+export function TreeIcon({ nodeId, fallback }: { nodeId: string; fallback?: string }) {
+  const slot = treeIconSlots[nodeId];
+  if (!slot) return <i className="st-fallback" aria-hidden="true">{fallback}</i>;
+  const [column, row] = slot;
+  return <span className="st-icon" aria-hidden="true" data-node-id={nodeId} style={{
+    backgroundImage: treeIconImage,
+    backgroundSize: `${treeAtlas.columns * 100}% ${treeAtlas.rows * 100}%`,
+    backgroundPosition: `${column * 100 / (treeAtlas.columns - 1)}% ${row * 100 / (treeAtlas.rows - 1)}%`,
+  }} />;
+}
 
 interface GNode {
   key: string;
@@ -43,9 +77,27 @@ interface GNode {
   state: 'owned' | 'ready' | 'locked';
   badge?: string;
   size: 'root' | 'skill' | 'mod';
+  tier?: number;
+  branch?: Branch;
+}
+
+interface GEdge {
+  a: string;
+  b: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  dashed: boolean;
+  /** on: hai đầu đã mở; next: đầu kia mở được ngay; off: còn khóa */
+  state: 'on' | 'next' | 'off';
+  branch: Branch;
 }
 
 const pos = (col: number, row: number) => ({ x: PAD + col * GX, y: PAD + row * GY });
+const cq = (v: number) => `${v / 10}cqh`;
+const STATE_VI = { owned: 'Đã mở', ready: 'Mở được', locked: 'Đang khóa' } as const;
+const ARROWS: Readonly<Record<string, readonly [number, number]>> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 
 export function SkillTreeGraph({ profile, heroId, socket, run, setProfile, busy }: {
   profile: ExpeditionProfile;
@@ -63,6 +115,7 @@ export function SkillTreeGraph({ profile, heroId, socket, run, setProfile, busy 
   const equipped = configuredSkillIds(def, inst, learned);
   const owned = new Set(inst.treeNodes ?? []);
   const sp = treePointsUnspent(inst);
+  const gridRef = useRef<HTMLDivElement>(null);
 
   const { nodes, edges, width, height } = useMemo(() => {
     const out: GNode[] = [];
@@ -70,7 +123,7 @@ export function SkillTreeGraph({ profile, heroId, socket, run, setProfile, busy 
     const skillNode = (sid: string, col: number, row: number, size: GNode['size'] = 'skill') => {
       const p = pos(col, row);
       const ok = learned.includes(sid);
-      out.push({ key: `s:${sid}`, kind: 'skill', id: sid, ...p, size, state: ok ? 'owned' : 'locked', badge: ok ? undefined : `${skillUnlockLevel(def, sid)}` });
+      out.push({ key: `s:${sid}`, kind: 'skill', id: sid, ...p, size, state: ok ? 'owned' : 'locked', badge: ok ? undefined : `Cấp ${skillUnlockLevel(def, sid)}` });
       at[`s:${sid}`] = p;
     };
     const [basic, a1, a2, ult, passive] = def.skillIds;
@@ -86,15 +139,17 @@ export function SkillTreeGraph({ profile, heroId, socket, run, setProfile, busy 
       const p = pos(col, LANE_ROW[n.branch]);
       const mine = owned.has(n.nodeId);
       const ready = !mine && canUnlockTreeNode(inst, n.nodeId).ok;
+      const req = treeNodeReqLevel(inst, n);
       out.push({
-        key: `m:${n.nodeId}`, kind: 'mod', id: n.nodeId, ...p, size: 'mod',
+        key: `m:${n.nodeId}`, kind: 'mod', id: n.nodeId, ...p, size: 'mod', tier: n.tier, branch: n.branch,
         state: mine ? 'owned' : ready ? 'ready' : 'locked',
-        badge: mine ? undefined : ready ? `${treeNodeCost(inst, n)}` : `${treeNodeReqLevel(inst, n)}`,
+        badge: mine ? undefined : !ready && inst.level < req ? `Cấp ${req}` : `${treeNodeCost(inst, n)} điểm`,
       });
       at[`m:${n.nodeId}`] = p;
     }
-    const lit = (k: string) => out.find((n) => n.key === k)?.state === 'owned';
-    const e: { a: string; b: string; dashed?: boolean }[] = [];
+    const stateOf = (k: string) => out.find((n) => n.key === k)?.state;
+    const branchOf = (k: string): Branch => out.find((n) => n.key === k)?.branch ?? 'R';
+    const e: { a: string; b: string; dashed: boolean }[] = [];
     const link = (a: string, b: string, dashed = false) => { if (at[a] && at[b]) e.push({ a, b, dashed }); };
     const m = (t: number, br: string) => `m:${heroId}:t${t}${br}`;
     link(`s:${basic}`, m(1, 'R'));
@@ -109,40 +164,102 @@ export function SkillTreeGraph({ profile, heroId, socket, run, setProfile, busy 
     link(`s:${a1}`, `s:${a2}`, true);
     let prev = `s:${basic}`;
     for (const sid of extras) { link(prev, `s:${sid}`); prev = `s:${sid}`; }
-    const edgesOut = e.map((ed) => ({ ...ed, ...{ x1: at[ed.a].x, y1: at[ed.a].y, x2: at[ed.b].x, y2: at[ed.b].y }, on: lit(ed.a) && lit(ed.b) }));
-    const maxX = Math.max(...out.map((n) => n.x)) + PAD;
+    const edgesOut: GEdge[] = e.map((ed) => {
+      const sa = stateOf(ed.a);
+      const sb = stateOf(ed.b);
+      return {
+        ...ed, x1: at[ed.a].x, y1: at[ed.a].y, x2: at[ed.b].x, y2: at[ed.b].y, branch: branchOf(ed.b),
+        state: sa === 'owned' && sb === 'owned' ? 'on' : sa === 'owned' && sb === 'ready' ? 'next' : 'off',
+      };
+    });
+    const maxX = Math.max(Math.max(...out.map((n) => n.x)) + PAD, LANE_LABEL_X + LANE_LABEL_W);
     const maxY = Math.max(...out.map((n) => n.y)) + PAD;
     return { nodes: out, edges: edgesOut, width: maxX, height: maxY };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [heroId, inst.level, inst.treeNodes, tree]);
 
   const [sel, setSel] = useState<string>(`m:${heroId}:t1R`);
-  const selected = nodes.find((n) => n.key === sel) ?? nodes[0];
+  // đổi Anh Hùng thì nút đang chọn của người cũ không còn: quay về gốc cây
+  const selKey = nodes.some((n) => n.key === sel) ? sel : `m:${heroId}:t1R`;
+  const selected = nodes.find((n) => n.key === selKey) ?? nodes[0];
+  const tierLevels = EXP_BALANCE.skillTree.tierLevels;
+  const ownedTiers = new Set(tree.filter((n) => owned.has(n.nodeId)).map((n) => n.tier));
+  const readyCount = nodes.filter((n) => n.kind === 'mod' && n.state === 'ready').length;
+
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const dir = ARROWS[e.key];
+    const cur = selected;
+    if (!dir || !cur) return;
+    let best: GNode | undefined;
+    let bestScore = Infinity;
+    for (const n of nodes) {
+      if (n === cur) continue;
+      const dx = n.x - cur.x;
+      const dy = n.y - cur.y;
+      const along = dx * dir[0] + dy * dir[1];
+      if (along <= 4) continue;
+      const score = along + Math.abs(dx * dir[1] - dy * dir[0]) * 2.2;
+      if (score < bestScore) { best = n; bestScore = score; }
+    }
+    if (!best) return;
+    e.preventDefault();
+    e.stopPropagation();
+    gridRef.current?.querySelector<HTMLElement>(`[data-key="${best.key}"]`)?.focus();
+  };
 
   return (
-    <div className="ui-tg-wrap">
-      <header className="ui-tg-head">
+    <div className="ui-tg-wrap st-tree">
+      <header className="ui-tg-head st-head">
         <h2>Cây kỹ năng</h2>
-        <span className="ui-tg-sp"><b>{sp}</b> điểm kỹ năng</span>
+        <span className={`ui-tg-sp st-sp ${sp > 0 ? 'has' : ''}`}><b>{sp}</b> điểm kỹ năng</span>
+        <ul className="st-legend" aria-label="Chú thích">
+          <li className="owned">Đã mở</li>
+          <li className="ready">Mở được{readyCount ? ` (${readyCount})` : ''}</li>
+          <li className="locked">Đang khóa</li>
+        </ul>
       </header>
-      <div className="ui-tg" style={{ width: `${width / 10}cqh`, height: `${height / 10}cqh` }}>
+      <div ref={gridRef} className="ui-tg st-grid" style={{ width: cq(width), height: cq(height) }} onKeyDown={onKey}>
+        {TIER_ROMAN.map((roman, i) => {
+          const tier = i + 1;
+          const x = PAD + (tier === 1 ? 1 : tier) * GX;
+          const reach = inst.level >= (tierLevels[i] ?? 1);
+          return (
+            <div key={roman} className={`st-band t${tier} ${reach ? 'reach' : 'shut'} ${ownedTiers.has(tier) ? 'held' : ''}`}
+              style={{ left: cq(x), top: cq(6), width: cq(BAND_W), height: cq(BAND_BOTTOM - 6) }}>
+              <b>Tầng {roman}</b>
+              <small>{reach ? `Cấp ${tierLevels[i]}` : `Mở ở cấp ${tierLevels[i]}`}</small>
+            </div>
+          );
+        })}
+        {(['A', 'C', 'B'] as const).map((br) => (
+          <div key={br} className={`st-lane br-${br}`} style={{ left: cq(LANE_LABEL_X), top: cq(PAD + LANE_ROW[br] * GY), width: cq(LANE_LABEL_W) }}>
+            <b>{BRANCH_INFO[br].name}</b>
+            <small>{BRANCH_INFO[br].hint}</small>
+          </div>
+        ))}
         <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-hidden="true">
           {edges.map((ed) => (
-            <line key={`${ed.a}-${ed.b}`} x1={ed.x1} y1={ed.y1} x2={ed.x2} y2={ed.y2}
-              className={`${ed.on ? 'on' : ''} ${ed.dashed ? 'dash' : ''}`} />
+            <g key={`${ed.a}-${ed.b}`} className={`st-edge ${ed.state} br-${ed.branch} ${ed.dashed ? 'dash' : ''}`}>
+              <line className="groove" x1={ed.x1} y1={ed.y1} x2={ed.x2} y2={ed.y2} />
+              <line className="core" x1={ed.x1} y1={ed.y1} x2={ed.x2} y2={ed.y2} />
+              {ed.state !== 'off' && <line className="flow" x1={ed.x1} y1={ed.y1} x2={ed.x2} y2={ed.y2} />}
+            </g>
           ))}
         </svg>
         {nodes.map((n, i) => {
           const skill = n.kind === 'skill' ? EXPEDITION_SKILLS_BY_ID[n.id] : undefined;
           const mod = n.kind === 'mod' ? tree.find((t) => t.nodeId === n.id) : undefined;
+          const name = skill?.nameVi ?? mod?.nameVi ?? '';
           return (
-            <button key={n.key} type="button" aria-pressed={sel === n.key}
-              className={`ui-tg-node ${n.size} ${n.state} ${sel === n.key ? 'sel' : ''}`}
-              style={{ left: `${n.x / 10}cqh`, top: `${n.y / 10}cqh`, animationDelay: `${i * 18}ms` }}
-              title={skill?.nameVi ?? mod?.nameVi}
-              onClick={() => setSel(n.key)}>
-              <span className="face">{skill ? <SkillGlyph skill={skill} /> : <i>{mod?.icon}</i>}</span>
-              {n.badge && <em>{n.state === 'locked' && n.kind === 'skill' ? `Cấp ${n.badge}` : n.badge}</em>}
+            <button key={n.key} data-key={n.key} type="button" aria-pressed={selKey === n.key}
+              aria-label={`${name}. ${STATE_VI[n.state]}${n.badge ? `, ${n.badge}` : ''}`}
+              className={`ui-tg-node st-node ${n.size} ${n.state} ${selKey === n.key ? 'sel' : ''} ${n.branch ? `br-${n.branch}` : ''}`}
+              style={{ left: cq(n.x), top: cq(n.y), animationDelay: `${i * 18}ms` }}
+              title={name}
+              onClick={() => setSel(n.key)}
+              onFocus={() => setSel(n.key)}>
+              <span className="face">{skill ? <SkillGlyph skill={skill} /> : <TreeIcon nodeId={n.id} fallback={mod?.icon} />}</span>
+              {n.badge && <em>{n.badge}</em>}
             </button>
           );
         })}
@@ -171,18 +288,23 @@ function Detail({ node, heroId, profile, socket, run, setProfile, busy, equipped
     const mine = node.state === 'owned';
     const access = canUnlockTreeNode(inst, n.nodeId);
     return (
-      <aside className="ui-tg-detail ui-in-right">
-        <small className="kind">Cường hóa · Tầng {n.tier}{n.branch !== 'R' ? ` · Nhánh ${n.branch}` : ''}</small>
-        <h2>{n.nameVi}</h2>
+      <aside className={`ui-tg-detail st-detail ui-in-right br-${n.branch}`}>
+        <div className="st-detail-head">
+          <span className={`st-detail-icon ${node.state}`}><TreeIcon nodeId={n.nodeId} fallback={n.icon} /></span>
+          <div>
+            <small className="kind">Tầng {TIER_ROMAN[n.tier - 1]} · {BRANCH_INFO[n.branch].name}</small>
+            <h2>{n.nameVi}</h2>
+          </div>
+        </div>
         <p>{n.descVi}</p>
         <div className="ui-sk-meta three">
           <span><small>Điểm</small><b>{treeNodeCost(inst, n, mine)}</b></span>
           <span><small>Cần cấp</small><b>{treeNodeReqLevel(inst, n)}</b></span>
-          <span><small>Trạng thái</small><b>{mine ? 'Đã mở' : access.ok ? 'Có thể mở' : 'Đang khóa'}</b></span>
+          <span className={`st-state ${node.state}`}><small>Trạng thái</small><b>{STATE_VI[node.state]}</b></span>
         </div>
-        {!mine && !access.ok && <small className="ui-note">{access.reason}</small>}
+        {!mine && !access.ok && <small className="ui-note st-reason">{access.reason}</small>}
         {!mine && (
-          <button type="button" className="ui-plate" disabled={busy || !access.ok}
+          <button type="button" className="ui-plate st-unlock" disabled={busy || !access.ok}
             onClick={() => void run(() => expeditionApi.unlockTreeNode(socket, heroId, n.nodeId), setProfile)}>
             <span>Mở nút · {treeNodeCost(inst, n)} điểm</span>
           </button>
@@ -207,9 +329,14 @@ function Detail({ node, heroId, profile, socket, run, setProfile, busy, equipped
     if (next.length <= 6) void run(() => expeditionApi.upgradeHero(socket, { heroId, kind: 'loadout', skillIds: next }), setProfile);
   };
   return (
-    <aside className="ui-tg-detail ui-in-right">
-      <small className="kind">{kind} · {ELEMENT_LABELS_VI[s.element]}</small>
-      <h2>{s.nameVi}</h2>
+    <aside className="ui-tg-detail st-detail ui-in-right">
+      <div className="st-detail-head">
+        <span className={`st-detail-icon skill ${node.state}`}><SkillGlyph skill={s} /></span>
+        <div>
+          <small className="kind">{kind} · {ELEMENT_LABELS_VI[s.element]}</small>
+          <h2>{s.nameVi}</h2>
+        </div>
+      </div>
       <p>{s.summaryVi}</p>
       <div className="ui-sk-meta three">
         <span><small>AP</small><b>{s.apCost > 0 ? s.apCost : `+${s.apGain}`}</b></span>

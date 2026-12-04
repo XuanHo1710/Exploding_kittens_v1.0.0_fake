@@ -40,6 +40,8 @@ import {
   executeTurnAction,
   expToNextLevel,
   affinityOf,
+  assaultTargets,
+  canAssault,
   getEnemyIntentTargets,
   heroCombatSkillIds,
   formatStatValue,
@@ -49,7 +51,16 @@ import {
   selectablePartyActors,
   skillUpgradeCost,
   resolveSkillFor,
+  skillApCost,
+  attackCommandFor,
+  areaIdOf,
+  areaPuzzles,
+  areaSpecOf,
+  EXPEDITION_ZONES_BY_ID,
+  puzzleById,
+  isPuzzleSolved,
   storySceneFor,
+  nextStoryScene,
   statPointsUnspent,
   unlockedSkillIds,
   SSS_PITY,
@@ -68,6 +79,11 @@ import {
   type SummonResultItem,
   type TurnActionRecord,
   type TurnResolutionEvent,
+  type TimedHitGrade,
+  type AttackCommandSpec,
+  difficultyTuningOf,
+  needsDifficultyChoice,
+  overLevelExpShare,
 } from '../expedition/shared';
 import {
   BATTLE_CANVAS_H,
@@ -81,7 +97,7 @@ import {
   OVERWORLD_VIEW_H,
   OVERWORLD_VIEW_W,
   renderOverworldFrame,
-  mapCrossings,
+  drawMinimap,
   recoverOverworldPosition,
   startCrossing,
   stepOverworldPhysics,
@@ -93,20 +109,33 @@ import { expeditionApi } from '../expedition/rpc';
 import { CONTROL_LIST, controlCodes, keyLabel, loadBindings, saveBindings, setBinding, type ControlAction, type ControlBindings } from '../expedition/controls';
 import { CharmsView } from '../expedition/progression-ui';
 import { BattleHud, type SkillCutIn } from '../expedition/battle-hud';
+import { playSupportMove, startAssault, startRealtimeDefense, stopRealtime } from '../expedition/battle-realtime';
 import { BattleResultScreen, type HeroGain } from '../expedition/result-ui';
 import { CampScreen, HeroScreen, Keys, PageShell, portraitUrl, type MenuRoute, type PageId } from '../expedition/menu-ui';
 import { JournalView, SceneTransition, StoryPlayer } from '../expedition/story-ui';
+import { PixelFxTransition, pixelFxTransitionTiming, preloadPixelFxTransitions } from '../expedition/pixelfx-transition';
 import { playExpeditionSfx, setExpeditionBgm, setExpeditionMuted, stopExpeditionBgm } from '../expedition/sound';
-import { expeditionAssetUrl, getCachedImage, loadHeroWardrobe, setOutfitPortraits, preloadBattleAssets, preloadOverworldAssets, type HeroOutfit, type TiledTmjMap } from '../expedition/store';
+import { expeditionAssetUrl, loadHeroWardrobe, setOutfitPortraits, preloadBattleAssets, preloadOverworldAssets, type HeroOutfit, type TiledTmjMap } from '../expedition/store';
 import { RestScreen, type RestInfo } from '../expedition/rest-screen';
 import { SummonCinematic } from '../expedition/summon-cinematic';
 import { ChapterTipModal } from '../expedition/chapter-tips';
+import { DifficultyPicker, FirstDifficultyDialog, type DifficultyChoice } from '../expedition/difficulty-ui';
 import { OwnerTag } from '../expedition/owner-tag';
 import { MaterialChip } from '../expedition/enhance-panel';
 import { EquipmentName, isMythicWeapon, signatureArtUrl, WeaponIcon } from '../expedition/weapon-art';
+import { afterBattleBeat, battleIntroMs } from '../expedition/battle-director';
 import { HERO_CHOREO } from '../expedition/hero-choreo';
+import { AttackCommand } from '../expedition/attack-command';
+import { preloadHeroFx } from '../expedition/hero-fx';
+import { SurvivalHud, SurvivalPage } from '../expedition/survival-ui';
+import { LoreReader, NpcDialog, QuestPage, QuestTracker } from '../expedition/quest-ui';
+import { PuzzlePanel } from '../expedition/puzzle-panel';
+import { WorldMap } from '../expedition/overworld-map';
+import { takeHazardToll } from '../expedition/overworld-areas';
+import { battleOptions, setBattleOption } from '../expedition/battle-options';
 import '../expedition/expedition.css';
 import '../expedition/ui.css';
+import { BestiaryPage } from '../expedition/bestiary-ui';
 
 const PAGE_TITLES: Record<PageId, string> = {
   bag: 'Túi đồ',
@@ -114,6 +143,9 @@ const PAGE_TITLES: Record<PageId, string> = {
   journal: 'Hành trình',
   charms: 'Bùa hộ mệnh',
   settings: 'Cài đặt',
+  survival: 'Trại & sinh tồn',
+  quests: 'Nhiệm vụ',
+  bestiary: 'Sổ Quái Vật',
 };
 
 /** Esc lùi đúng một tầng: màn con → hồ sơ nhân vật → trại → đóng menu. */
@@ -153,7 +185,9 @@ interface BattleResult {
   charms: CharmGain[];
   levelUps: LevelUpReport[];
   gains: HeroGain[];
+  lowExp?: boolean;
   materials?: Record<string, number>;
+  questUpdates?: { questId: string; textVi: string; status: string }[];
 }
 
 /** Cửa sổ Đỡ (hẹp, thưởng lớn) / Né (rộng, an toàn) quanh mỗi nhịp đánh, tính bằng ms. */
@@ -171,12 +205,20 @@ const COUNTER_MS = 170;
 
 export default function ExpeditionBoard({ socket, onLeave }: Props) {
   const [profile, setProfile] = useState<ExpeditionProfile | null>(null);
+  const [quality, setQuality] = useState(battleOptions.quality);
   const [route, setRoute] = useState<MenuRoute | null>(null);
   const [summonTab, setSummonTab] = useState<'banners' | 'rates'>('banners');
   const [cinematic, setCinematic] = useState(() => {
     try { return localStorage.getItem('astral-expedition.cinematic') !== 'off'; } catch { return true; }
   });
-  const paused = route !== null;
+  /** thao tác bấm khi ra đòn (tắt = tự đánh ở mức Tốt) */
+  const [handsOn, setHandsOn] = useState(() => {
+    try { return localStorage.getItem('astral-expedition.attack-command') !== 'off'; } catch { return true; }
+  });
+  const [talk, setTalk] = useState<{ kind: 'npc' | 'lore'; id: string } | null>(null);
+  const [puzzleId, setPuzzleId] = useState<string | null>(null);
+  const [worldMap, setWorldMap] = useState(false);
+  const paused = route !== null || talk !== null || puzzleId !== null || worldMap;
   const [bindings, setBindings] = useState<ControlBindings>(loadBindings);
   const [quiet, setQuiet] = useState(false);
   const [toast, setToast] = useState<string>('');
@@ -202,18 +244,21 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
   setOutfitPortraits(selectedLooks); // chân dung đổi theo trang phục ở mọi màn hình
   const looksRef = useRef<HeroOutfit[]>([]);
   looksRef.current = selectedLooks;
+  const partyLooksRef = useRef<Record<string, string>>({});
+  partyLooksRef.current = Object.fromEntries(selectedLooks.map((o) => [o.heroId, o.movement]));
   const [story, setStory] = useState<{ scene: StoryScene; after?: () => void } | null>(null);
   const [rest, setRest] = useState<RestInfo | null>(null);
   /** chương vừa hoàn thành → giới thiệu kỹ năng mới của vùng kế (thứ tự vùng) */
   const [chapterTip, setChapterTip] = useState<number | null>(null);
   const restRef = useRef(false);
   restRef.current = Boolean(rest);
-  const [transition, setTransition] = useState<{ kind: 'battle' | 'warp' | 'boss'; label: string } | null>(null);
+  const [transition, setTransition] = useState<{ kind: 'battle' | 'warp' | 'boss' | 'dungeon'; label: string } | null>(null);
   const [commitError, setCommitError] = useState<string | null>(null);
   const shownScenes = useRef(new Set<string>());
   const startingBattle = useRef(false);
   const committing = useRef(false);
   const transitionTimer = useRef<number | undefined>(undefined);
+  const summonHinted = useRef(false);
   const [, setTick] = useState(0);
   const rerender = useCallback(() => setTick((t) => (t + 1) % 1_000_000), []);
 
@@ -247,6 +292,11 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
     [busy, flash],
   );
 
+  const applyDifficulty = useCallback((choice: DifficultyChoice) => {
+    const heroId = profileRef.current?.activeParty[0] ?? 'gustave_blade';
+    void run(() => expeditionApi.upgradeHero(socket, { heroId, kind: 'difficulty', ...choice }), setProfile);
+  }, [run, socket]);
+
   // ---------------------------------------------------------------- battle
   const battleRef = useRef<BattleRun | null>(null);
   const [defense, setDefense] = useState<DefenseWindow | null>(null);
@@ -261,6 +311,8 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
   const [attackerUid, setAttackerUid] = useState('');
   const [targetUid, setTargetUid] = useState<string | undefined>(undefined);
   const lockUntilRef = useRef(0);
+  const [command, setCommand] = useState<{ key: number; spec: AttackCommandSpec; heroId: string; skill: CombatSkillDefinition; beats: readonly number[]; startMs: number } | null>(null);
+  const commandDone = useRef<((grades: TimedHitGrade[]) => void) | null>(null);
 
   const finishBattle = useCallback(async () => {
     const b = battleRef.current;
@@ -282,6 +334,7 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
       setProfile(r.profile);
       setResult({
         gains,
+        lowExp: Boolean(before) && partyIds.some((heroId) => overLevelExpShare(before!, before!.heroes[heroId]?.level ?? 1) < 1),
         outcome: r.outcome,
         firstClear: r.firstClear,
         sealReward: r.sealReward,
@@ -291,6 +344,7 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
         charms: r.charms ?? [],
         levelUps: r.levelUps ?? [],
         materials: r.materials ?? {},
+        questUpdates: r.questUpdates ?? [],
       });
     } catch (e) {
       setCommitError((e as Error).message);
@@ -305,7 +359,7 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
       if (!b) return;
       const full: TurnActionRecord = { ...rec, stepIndex: b.log.length };
       const caster = b.session.combatants.find((unit) => unit.unitUid === rec.actorUid);
-      const resolvedSkill = caster && meta?.skill ? resolveSkillFor(caster, meta.skill) : null;
+      const resolvedSkill = caster && meta?.skill ? resolveSkillFor(caster, meta.skill, rec.choice) : null;
       const enemyMove = caster?.side === 'enemy' && rec.kind === 'enemy_turn' && !caster.staggerTurns ? getActiveEnemyMove(b.session) : null;
       const vfxKey = resolvedSkill
         ? `${resolvedSkill.element.toLowerCase()}_${resolvedSkill.skill.vfxSpec.beamStyle ?? 'slash'}`
@@ -326,7 +380,7 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
         session: b.session,
         events,
         actorUid: rec.actorUid,
-        kind: rec.kind,
+        kind: rec.kind === 'assault' ? 'player_skill' : rec.kind,
         skillSlotKind: meta?.skill?.slotKind,
         vfxKey,
         nowMs: now,
@@ -337,7 +391,11 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
       if (events.some((e) => e.kind === 'boss_phase_shift')) playExpeditionSfx('boss_phase');
       lockUntilRef.current = now + dur;
       rerender();
-      window.setTimeout(() => proceedRef.current(), dur + 120);
+      afterBattleBeat(b.vis, dur + 120, () => {
+        if (battleRef.current !== b) return;
+        lockUntilRef.current = performance.now();
+        proceedRef.current();
+      });
     },
     [flash, rerender],
   );
@@ -350,6 +408,17 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
     if (s.state === 'VICTORY' || s.state === 'DEFEAT') {
       void finishBattle();
       return;
+    }
+    // địch vừa Phá Thế: mở màn Loạn Đả trước khi tới lượt kế
+    const open = assaultTargets(s)[0];
+    if (open) {
+      const order = [b.log[b.log.length - 1]?.actorUid, ...s.combatants.map((c) => c.unitUid)];
+      const heroUid = order.find((uid) => uid && canAssault(s, uid, open.unitUid));
+      const bout = heroUid && startAssault({
+        session: s, vis: b.vis, heroUid, targetUid: open.unitUid, bindings, now: performance.now(),
+        onDone: (r) => { if (battleRef.current === b) applyAction({ actorUid: heroUid, kind: 'assault', targetUid: open.unitUid, score: r.score }); },
+      });
+      if (bout) { keys.current.clear(); setMenuOpen(false); rerender(); return; }
     }
     const actor = s.combatants.find((c) => c.unitUid === s.activeActorUid);
     if (!actor) return;
@@ -368,8 +437,7 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
     const move = getActiveEnemyMove(s);
     const canDefend = move.hitBeatsMs.length > 0;
     if (!canDefend) {
-      b.vis.telegraphBanner = { moveNameVi: move.nameVi, detailVi: '' };
-      const delay = 740;
+      const delay = playSupportMove(b.vis, actor.unitUid, move, performance.now());
       lockUntilRef.current = performance.now() + delay;
       window.setTimeout(() => {
         if (battleRef.current !== b) return;
@@ -378,9 +446,20 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
       }, delay);
       return;
     }
-    const startMs = performance.now() + 380;
     const targetUids = getEnemyIntentTargets(s);
-    const closeIn = move.anim ? ['lunge', 'combo', 'leap', 'feint', 'dash'].includes(move.anim) : move.beamStyle === 'slash';
+    const live = startRealtimeDefense({
+      session: s, vis: b.vis, move, actorUid: actor.unitUid, targetUids, bindings, now: performance.now(),
+      onDone: (grades) => {
+        if (battleRef.current !== b) return;
+        const defenseGrades: Record<string, DefenseGrade[]> = {};
+        for (const uid of targetUids) defenseGrades[uid] = grades;
+        applyAction({ actorUid: actor.unitUid, kind: 'enemy_turn', defenseGrades });
+      },
+    });
+    if (live) { keys.current.clear(); rerender(); return; }
+    // né kiểu cũ: bấm đúng nhịp, hoặc khi sân 3D không chạy được
+    const startMs = performance.now() + 380;
+    const closeIn = move.anim ? ['lunge', 'combo', 'leap', 'feint', 'dash', 'charge', 'grab', 'burrow'].includes(move.anim) : move.beamStyle === 'slash';
     b.vis.motion = { actorUid: actor.unitUid, targetUids, startMs, beats: move.hitBeatsMs, melee: closeIn, anim: move.anim };
     b.vis.telegraphBanner = { moveNameVi: move.nameVi, detailVi: move.telegraphVi };
     updateDefense({ startMs, beats: move.hitBeatsMs, grades: [], targetUids, specialFrom: move.specialFrom, moveNameVi: move.nameVi });
@@ -402,7 +481,8 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
 
   useEffect(() => {
     if (!defense) return;
-    const end = defense.startMs + defense.beats[defense.beats.length - 1] + DODGE_MS;
+    const tail = DODGE_MS * (battleRef.current ? difficultyTuningOf(battleRef.current.session).window : 1);
+    const end = defense.startMs + defense.beats[defense.beats.length - 1] + tail;
     const timer = window.setTimeout(() => {
       if (defenseRef.current === defense) resolveDefend(defense);
     }, Math.max(0, end - performance.now()));
@@ -419,7 +499,8 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
     if (now < whiffUntilRef.current) return;
     if (b.vis.response && now - b.vis.response.at < 110) return;
     const t = now - DEFENSE_LATENCY_MS;
-    const windowMs = action === 'parry' ? PARRY_MS : action === 'counter' ? COUNTER_MS : DODGE_MS;
+    // mức độ khó nới hoặc thu cửa sổ đỡ và né
+    const windowMs = (action === 'parry' ? PARRY_MS : action === 'counter' ? COUNTER_MS : DODGE_MS) * difficultyTuningOf(b.session).window;
     const isSpecial = (i: number) => q.specialFrom !== undefined && i >= q.specialFrom;
     // khớp nhịp GẦN NHẤT chưa chấm, đúng loại: W ↔ nhịp Tuyệt Kỹ, Đỡ / Né ↔ nhịp thường
     let idx = -1;
@@ -459,57 +540,97 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
     } else {
       pop('NÉ!', '#8fe3ff');
     }
-    if (action !== 'counter') playExpeditionSfx(action === 'parry' ? 'parry_clang' : 'dodge_whoosh');
+    if (action === 'parry') playExpeditionSfx(off <= PERFECT_PARRY_MS ? 'parry_clang' : 'guard_block');
+    else if (action === 'dodge') playExpeditionSfx('dodge_whoosh');
     updateDefense({ ...q, grades });
   }, [updateDefense]);
 
   const chooseSkill = useCallback(
-    (skill: CombatSkillDefinition) => {
+    (skill: CombatSkillDefinition, choice?: string) => {
       const b = battleRef.current;
       if (!b || !menuOpen || performance.now() < lockUntilRef.current) return;
       const ready = selectablePartyActors(b.session);
       const actor = ready.find((unit) => unit.unitUid === attackerUid) ?? ready[0];
       if (!actor || skill.slotKind === 'passive' || !actor.unlockedSkillIds?.includes(skill.skillId)) return;
       if (skill.slotKind !== 'basic' && actor.equippedSkillIds && !actor.equippedSkillIds.includes(skill.skillId)) return;
-      const resolved = resolveSkillFor(actor, skill);
-      if (actor.ap < resolved.apCost) return;
+      // lựa chọn kèm chiêu có thể đổi nhịp đánh và phạm vi (Con Nước, Bão Kiếm…)
+      const resolved = resolveSkillFor(actor, skill, choice);
+      if (actor.ap < skillApCost(actor, skill, choice)) return;
       playExpeditionSfx('confirm');
       setMenuOpen(false);
-      const offensive = skill.targetScope === 'single_enemy' || skill.targetScope === 'all_enemies';
+      const offensive = resolved.skill.targetScope === 'single_enemy' || resolved.skill.targetScope === 'all_enemies';
       const beats = offensive ? resolved.hits.filter((h) => h.powerMult > 0).map((h) => h.timedHitOffsetMs) : [];
-      if ((skill.slotKind === 'active' || skill.slotKind === 'ultimate') && beats.length > 0) {
-        // cut-in kiểu manga chỉ cho kỹ năng có đòn đánh (không dùng cho hồi máu, buff, đánh thường)
-        const ult = skill.slotKind === 'ultimate';
-        setCutIn({ id: performance.now(), heroId: actor.templateId, nameVi: skill.nameVi, element: resolved.element, ult });
-        window.clearTimeout(cutInTimer.current);
-        cutInTimer.current = window.setTimeout(() => setCutIn(null), ult ? 2100 : 1500);
-      }
       if (!beats.length) {
-        applyAction({ actorUid: actor.unitUid, kind: 'player_skill', skillId: skill.skillId, targetUid, timedHitGrades: [] }, { skill });
+        applyAction({ actorUid: actor.unitUid, kind: 'player_skill', skillId: skill.skillId, targetUid, timedHitGrades: [], choice }, { skill });
         return;
       }
-      // kỹ năng có cut-in: đợi dải đen khép xong mới ra đòn
-      const startMs = performance.now() + (skill.slotKind === 'ultimate' ? 820 : skill.slotKind === 'active' ? 520 : 240);
-      const target = b.session.combatants.find((c) => c.side === 'enemy' && c.alive && c.unitUid === targetUid)
-        ?? b.session.combatants.find((c) => c.side === 'enemy' && c.alive);
-      const closeCombat = (skill.vfxSpec.beamStyle ?? 'slash') === 'slash'
-        && !['lyra_frostbow', 'celine_prism', 'lumina_chrono', 'nereus_tide'].includes(actor.templateId);
-      const close = HERO_CHOREO[skill.skillId]?.close ?? closeCombat;
-      b.vis.motion = { actorUid: actor.unitUid, targetUids: target ? [target.unitUid] : [], startMs, beats, melee: close, cast: !close, skillId: skill.skillId };
-      lockUntilRef.current = startMs + beats[beats.length - 1] + 90;
-      window.setTimeout(() => {
-        if (battleRef.current !== b) return;
-        applyAction({ actorUid: actor.unitUid, kind: 'player_skill', skillId: skill.skillId, targetUid: target?.unitUid,
-          timedHitGrades: resolved.hits.map(() => 'good') }, { skill });
-      }, lockUntilRef.current - performance.now());
-    },
-    [menuOpen, attackerUid, targetUid, applyAction],
-  );
+      const foes = b.session.combatants.filter((c) => c.side === 'enemy' && c.alive);
+      const seen = foes.filter((c) => !c.untargetable);
+      const target = (seen.length ? seen : foes).find((c) => c.unitUid === targetUid) ?? (seen.length ? seen : foes)[0];
+      const auto: TimedHitGrade[] = resolved.hits.map(() => 'good');
+      const spec = handsOn ? attackCommandFor(actor.templateId, skill) : undefined;
 
-  const showTransition = useCallback((kind: 'battle' | 'warp' | 'boss', label: string) => {
+      /** ra đòn; `early` là điểm đã có (thao tác 'before'), thao tác 'during' nộp điểm trong lúc đánh */
+      const strike = (early?: TimedHitGrade[]) => {
+        if (battleRef.current !== b) return;
+        if (skill.slotKind === 'active' || skill.slotKind === 'ultimate') {
+          // cut-in kiểu manga chỉ cho kỹ năng có đòn đánh (không dùng cho hồi máu, buff, đánh thường)
+          const ult = skill.slotKind === 'ultimate';
+          setCutIn({ id: performance.now(), heroId: actor.templateId, nameVi: skill.nameVi, element: resolved.element, ult });
+          window.clearTimeout(cutInTimer.current);
+          cutInTimer.current = window.setTimeout(() => setCutIn(null), ult ? 2100 : 1500);
+        }
+        // kỹ năng có cut-in: đợi dải đen khép xong mới ra đòn
+        const startMs = performance.now() + (skill.slotKind === 'ultimate' ? 820 : skill.slotKind === 'active' ? 520 : 240);
+        const closeCombat = (skill.vfxSpec.beamStyle ?? 'slash') === 'slash'
+          && !['lyra_frostbow', 'celine_prism', 'lumina_chrono', 'nereus_tide'].includes(actor.templateId);
+        const close = HERO_CHOREO[skill.skillId]?.close ?? closeCombat;
+        b.vis.motion = { actorUid: actor.unitUid, targetUids: target ? [target.unitUid] : [], startMs, beats, melee: close, cast: !close, skillId: skill.skillId };
+        lockUntilRef.current = startMs + beats[beats.length - 1] + 90;
+        let live: TimedHitGrade[] | undefined = early;
+        if (!early && spec?.timing === 'during') {
+          commandDone.current = (grades) => { live = grades; };
+          setCommand({ key: startMs, spec, heroId: actor.templateId, skill, beats, startMs });
+        }
+        window.setTimeout(() => {
+          if (battleRef.current !== b) return;
+          commandDone.current = null;
+          setCommand(null);
+          applyAction({ actorUid: actor.unitUid, kind: 'player_skill', skillId: skill.skillId, targetUid: target?.unitUid, choice,
+            timedHitGrades: auto.map((grade, i) => live?.[i] ?? grade) }, { skill });
+        }, lockUntilRef.current - performance.now());
+      };
+
+      if (spec?.timing === 'before') {
+        commandDone.current = (grades) => {
+          commandDone.current = null;
+          setCommand(null);
+          strike(auto.map((grade, i) => grades[i] ?? grade));
+        };
+        setCommand({ key: performance.now(), spec, heroId: actor.templateId, skill, beats, startMs: performance.now() });
+        return;
+      }
+      strike(spec ? undefined : auto);
+    },
+    [menuOpen, attackerUid, targetUid, applyAction, handsOn],
+  );
+  const onCommandDone = useCallback((grades: TimedHitGrade[]) => commandDone.current?.(grades), []);
+
+  useEffect(() => { void preloadPixelFxTransitions(); }, []);
+  // bẫy trên bản đồ (gai, đá rơi, mạch phun, hơi nóng): gom lại, khoảng 4 giây gửi máy chủ một lần để trừ Sức
+  useEffect(() => {
+    const flush = () => {
+      const toll = takeHazardToll(owRef.current);
+      if (!toll || !socket) return;
+      expeditionApi.survival(socket, toll).then((r) => setProfile(r.profile)).catch(() => undefined);
+    };
+    const timer = window.setInterval(flush, 4000);
+    return () => { window.clearInterval(timer); flush(); };
+  }, [socket]);
+  const showTransition = useCallback((kind: 'battle' | 'warp' | 'boss' | 'dungeon', label: string) => {
     setTransition({ kind, label });
     window.clearTimeout(transitionTimer.current);
-    transitionTimer.current = window.setTimeout(() => setTransition(null), 460);
+    transitionTimer.current = window.setTimeout(() => setTransition(null), pixelFxTransitionTiming(kind === 'warp' ? 'zone' : kind).ms);
   }, []);
 
   const playStory = useCallback((scene: StoryScene | undefined, after?: () => void) => {
@@ -548,6 +669,7 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
     lockUntilRef.current = 0;
     setExpeditionBgm(session.encounterKind === 'boss' ? (session.mapId === '07-aurora-zenith' ? 'aurora_final' : 'boss') : 'battle');
     showTransition(session.encounterKind === 'boss' ? 'boss' : 'battle', enemies[0]?.nameVi ?? 'Giao tranh');
+    preloadHeroFx([...session.combatants.filter((c) => c.side === 'party'), ...(session.reserves ?? [])].map((c) => c.templateId));
     void preloadBattleAssets({
       mapId: session.mapId,
       heroIds: [...session.combatants.filter((c) => c.side === 'party'), ...(session.reserves ?? [])].map((c) => c.templateId),
@@ -555,9 +677,12 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
       enemySpriteKeys: enemies.map((c) => c.templateId),
       spriteRefs: [...renderedSession.combatants, ...(renderedSession.reserves ?? [])].flatMap((c) => c.spriteRef ? [c.spriteRef] : []),
     }).catch((e: Error) => flash(e.message)).finally(() => {
-      window.setTimeout(() => {
-        if (battleRef.current?.session.battleId === session.battleId) proceedRef.current();
-      }, 460);
+      // chờ cảnh giới thiệu Trùm (bỏ qua được) rồi mới tới lượt đầu
+      const run = battleRef.current;
+      if (run?.session.battleId !== session.battleId) return;
+      afterBattleBeat(run.vis, battleIntroMs(run.session), () => {
+        if (battleRef.current === run) proceedRef.current();
+      });
     });
   }, [flash, showTransition, updateDefense]);
 
@@ -596,6 +721,7 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
   }, [socket, enterBattle, flash]);
 
   useEffect(() => () => {
+    if (battleRef.current) stopRealtime(battleRef.current.vis);
     battleRef.current = null;
     window.clearTimeout(transitionTimer.current);
   }, []);
@@ -603,6 +729,7 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
   const closeResult = useCallback(() => {
     if (result?.outcome === 'victory' && result.unlockedMapId) setChapterTip(EXPEDITION_REALMS_BY_ID[result.unlockedMapId]?.order ?? null);
     setResult(null);
+    if (battleRef.current) stopRealtime(battleRef.current.vis);
     battleRef.current = null;
     setInBattle(false);
     updateDefense(null);
@@ -627,6 +754,7 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
       flash((e as Error).message);
       return;
     }
+    if (battleRef.current) stopRealtime(battleRef.current.vis);
     battleRef.current = null;
     setInBattle(false);
     setMenuOpen(false);
@@ -653,20 +781,17 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
   const [tmj, setTmj] = useState<TiledTmjMap | null>(null);
   const keys = useRef<Set<string>>(new Set());
   const mapId = profile?.currentMapId;
-  const realm = mapId ? EXPEDITION_REALMS_BY_ID[mapId] : undefined;
+  const realm = profile && mapId ? areaSpecOf(profile) : undefined;
+  const areaId = realm ? areaIdOf(realm) : undefined;
   const leaderId = profile?.activeParty[0] ?? 'gustave_blade';
   const leaderMovementPath = selectedLooks.find((outfit) => outfit.heroId === leaderId)?.movement;
-  const loadedMapRef = useRef<RealmMapId | undefined>(undefined);
+  const loadedMapRef = useRef<string | undefined>(undefined);
   const [hint, setHint] = useState<OverworldRuntimeState['promptHint']>(null);
 
   useEffect(() => {
-    if (!profile || !realm || !tmj || inBattle || result || story || transition || startingBattle.current || paused) return;
-    if (playStory(storySceneFor({ kind: 'start' }))) return;
-    if (playStory(storySceneFor({ kind: 'enter', mapId: realm.mapId }))) return;
-    if (profile.clearedBosses.includes(realm.bossAltar.bossId)) {
-      playStory(storySceneFor({ kind: 'post_boss', bossId: realm.bossAltar.bossId }));
-    }
-  }, [profile, realm, tmj, inBattle, result, story, transition, paused, playStory]);
+    if (needsDifficultyChoice(profile) || !profile || !realm || !tmj || inBattle || result || story || transition || startingBattle.current || paused || rest) return;
+    playStory(nextStoryScene(profile, realm.mapId));
+  }, [profile, realm, tmj, inBattle, result, story, transition, paused, rest, playStory]);
 
   useEffect(() => {
     if (story || transition || paused) {
@@ -675,19 +800,20 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
   }, [story, transition, paused]);
 
   useEffect(() => {
-    if (!profile || !realm) return;
+    if (!profile || !realm || !areaId) return;
     let alive = true;
     setTmj(null);
-    if (loadedMapRef.current !== realm.mapId) {
+    if (loadedMapRef.current !== areaId) {
       owRef.current.px = profile.pos.x;
       owRef.current.py = profile.pos.y;
       owRef.current.travel = undefined;
       owRef.current.lift = 0;
-      loadedMapRef.current = realm.mapId;
+      owRef.current.board = undefined;
+      loadedMapRef.current = areaId;
     }
     const archs = realm.gatekeeperIds.map((id) => EXPEDITION_GATEKEEPERS_BY_ID[id]?.archetype).filter(Boolean) as string[];
     const wildSheets = [...new Set(wildPacksOf(realm).flatMap((pack) => pack.monsterIds.map(wildSheetOf)))];
-    preloadOverworldAssets({ mapId: realm.mapId, theme: realm.theme, leaderHeroId: leaderId, leaderMovementPath, gatekeeperArchetypes: archs, extraSheets: wildSheets })
+    preloadOverworldAssets({ mapId: areaId, theme: realm.theme, leaderHeroId: leaderId, leaderMovementPath, gatekeeperArchetypes: archs, extraSheets: wildSheets })
       .then((t) => {
         if (!alive) return;
         const current = profileRef.current ?? profile;
@@ -703,20 +829,42 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
     };
     // reload only when the map changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mapId, leaderId, leaderMovementPath]);
+  }, [areaId, leaderId, leaderMovementPath]);
 
   const interact = useCallback(() => {
     const p = profileRef.current;
     const h = owRef.current.promptHint;
     if (!p || !h || !realm || busy || story || transition || startingBattle.current || owRef.current.travel) return;
+    if (h.lockedVi) {
+      flash(h.lockedVi);
+      playExpeditionSfx('timed_miss');
+      return;
+    }
     if (h.kind === 'ladder' || h.kind === 'rope') {
       if (tmj) startCrossing(owRef.current, tmj, realm, p, performance.now(), 'interact');
       return;
     }
-    if (h.kind === 'anchor') {
+    if (h.kind === 'portal') {
+      void run(() => expeditionApi.enterZone(socket, h.targetId), (r) => {
+        setProfile(r.profile);
+        keys.current.clear();
+        owRef.current.immunityUntilMs = performance.now() + 2500;
+        const area = areaSpecOf(r.profile);
+        showTransition(EXPEDITION_ZONES_BY_ID[area.zoneId ?? '']?.kind === 'dungeon' ? 'dungeon' : 'warp', area.nameVi);
+        flash([r.messageVi, ...r.questUpdates.map((u) => u.textVi)].filter(Boolean).join(' · '));
+      });
+    } else if (h.kind === 'puzzle') {
+      keys.current.clear();
+      setPuzzleId(h.targetId);
+    } else if (h.kind === 'champion') {
+      const fight = () => void startBattle('wild', h.targetId, realm.mapId);
+      if (playStory(storySceneFor({ kind: 'pre_champion', championId: h.targetId }), fight)) return;
+      fight();
+    } else if (h.kind === 'anchor') {
       const defeated = [...(p.defeatedSinceRest ?? [])];
       void run(() => expeditionApi.reachAnchor(socket, realm.mapId, h.targetId), (np) => {
         setProfile(np);
+        for (const u of np.questUpdates ?? []) flash(u.textVi);
         keys.current.clear();
         // quái đã hạ ẩn trong lúc màn nghỉ hiện, khi đóng màn thì hiện dần (pop-in)
         owRef.current.respawnFx = { startMs: Number.POSITIVE_INFINITY, ids: defeated };
@@ -725,6 +873,7 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
           anchorName: realm.restAnchors.find((a) => a.anchorId === h.targetId)?.nameVi ?? 'Trạm Nghỉ',
           respawned: np.lastRest?.respawned ?? defeated.length,
           supplies: np.supplies ?? {},
+          profile: np,
         });
       });
     } else if (h.kind === 'chest') {
@@ -738,11 +887,28 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
       }), (np) => {
         setProfile(np);
         const opened = np.openedChests.filter((id) => realm.chests.some((c) => c.chestId === id)).length;
-        flash(`Đã mở rương (${opened}/${realm.chests.length} rương vùng này)`);
+        flash([`Đã mở rương (${opened}/${realm.chests.length} rương vùng này)`, ...(np.questUpdates ?? []).map((u) => u.textVi)].join(' · '));
+      });
+    } else if (h.kind === 'npc' || h.kind === 'lore') {
+      keys.current.clear();
+      setTalk({ kind: h.kind, id: h.targetId });
+    } else if (h.kind === 'node') {
+      void run(() => expeditionApi.survival(socket, { action: 'harvest', mapId: realm.mapId, nodeId: h.targetId }), (r) => {
+        setProfile(r.profile);
+        owRef.current.harvestFx = { nodeId: h.targetId, startMs: performance.now(), gained: r.gained };
+        playExpeditionSfx('confirm');
+        if (r.messageVi) flash(r.messageVi);
+        if (r.questUpdates.length) flash([r.messageVi, ...r.questUpdates.map((u) => u.textVi)].filter(Boolean).join(' · '));
       });
     } else if (h.kind === 'boss') {
       if (realm.gatekeeperIds.some((id) => !p.clearedGatekeepers.includes(id))) {
         flash('Cần hạ hết Quái Gác Cổng trước khi khiêu chiến Đại Trùm.');
+        return;
+      }
+      // có đủ Ấn mà chưa quay lần nào: nhắc một lần trước Trùm đầu tiên
+      if (!summonHinted.current && !p.summonHistory?.length && p.astralSeal >= EXP_BALANCE.heroGacha.tenCostSeal && !p.clearedBosses.length) {
+        summonHinted.current = true;
+        flash('Bạn đủ Ấn Tinh Tú để quay 10 lượt. Thêm Anh Hùng thì dễ thắng hơn. Bấm lần nữa để vào trận.');
         return;
       }
       const fight = () => void startBattle('boss', h.targetId, realm.mapId);
@@ -752,7 +918,7 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
       void run(() => expeditionApi.warpRealm(socket, realm.mapId, h.targetId as RealmMapId), (np) => {
         setProfile(np);
         showTransition('warp', EXPEDITION_REALMS_BY_ID[np.currentMapId]?.nameVi ?? np.currentMapId);
-        flash(`Đã tới ${EXPEDITION_REALMS_BY_ID[np.currentMapId]?.nameVi ?? np.currentMapId}`);
+        flash([`Đã tới ${EXPEDITION_REALMS_BY_ID[np.currentMapId]?.nameVi ?? np.currentMapId}`, ...(np.questUpdates ?? []).map((u) => u.textVi)].join(' · '));
       });
     }
   }, [realm, tmj, busy, run, socket, flash, startBattle, story, transition, playStory, showTransition]);
@@ -764,6 +930,7 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
       if (story || transition) return;
       if (k === 'Escape' && !battleRef.current && !e.repeat) {
         e.preventDefault();
+        if (talk) return;
         setRoute(backRoute);
         return;
       }
@@ -771,7 +938,7 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
       const bound = (action: ControlAction) => controlCodes(bindings, action).includes(k);
       if (defenseRef.current) {
         if (e.repeat) return;
-        if (bound('counter')) {
+        if (bound('counter') || bound('riposte')) {
           e.preventDefault();
           pressDefense('counter', e.timeStamp);
         } else if (bound('parry') || bound('dodge')) {
@@ -796,10 +963,20 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
         return;
       }
       if ((e.target as HTMLElement)?.tagName === 'INPUT') return;
+      if (k === 'KeyM' && !e.repeat && !currentBattle && tmj) {
+        e.preventDefault();
+        keys.current.clear();
+        setWorldMap(true);
+        return;
+      }
       keys.current.add(k);
       if (bound('grip') && !e.repeat && !currentBattle && tmj && realm && profileRef.current) {
         e.preventDefault();
-        startCrossing(owRef.current, tmj, realm, profileRef.current, performance.now(), 'grip');
+        const hint = owRef.current.promptHint;
+        if (hint?.kind === 'grip' && hint.lockedVi) {
+          flash(hint.lockedVi);
+          playExpeditionSfx('timed_miss');
+        } else startCrossing(owRef.current, tmj, realm, profileRef.current, performance.now(), 'grip');
       }
       if (bound('interact') && !e.repeat && !battleRef.current) {
         e.preventDefault();
@@ -818,7 +995,7 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
       window.removeEventListener('keyup', up);
       window.removeEventListener('blur', clearInput);
     };
-  }, [pressDefense, interact, paused, story, transition, chooseSkill, menuOpen, bindings, attackerUid, realm, tmj, setRoute]);
+  }, [pressDefense, interact, paused, story, transition, chooseSkill, menuOpen, bindings, attackerUid, realm, tmj, setRoute, talk]);
 
   // render loops
   useEffect(() => {
@@ -844,20 +1021,9 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
           if (contact) void startBattle(contact.kind, contact.targetId, realm.mapId);
         }
         const ctx = owCanvas.current.getContext('2d');
-        if (ctx) renderOverworldFrame({ ctx, nowMs: now, tmj, realm, profile: p, rt: owRef.current, leaderMovementPath });
+        if (ctx) renderOverworldFrame({ ctx, nowMs: now, tmj, realm, profile: p, rt: owRef.current, leaderMovementPath, partyMovementPaths: partyLooksRef.current });
         const mini = miniCanvas.current?.getContext('2d');
-        const miniature = getCachedImage(`maps/${realm.mapId}/terrain.png`);
-        if (mini && miniature) {
-          mini.imageSmoothingEnabled = false;
-          mini.drawImage(miniature, 0, 0, 156, 84);
-          mini.fillStyle = '#ffac58';
-          for (const anchor of realm.restAnchors) mini.fillRect(Math.round(anchor.x / tmj.width * 156), Math.round(anchor.y / tmj.height * 84), 3, 3);
-          mini.fillStyle = '#9bdecf';
-          for (const link of mapCrossings(tmj)) mini.fillRect(Math.round(link.from.x / tmj.width * 156), Math.round(link.from.y / tmj.height * 84), 2, 2);
-          mini.fillStyle = '#ffe295';
-          mini.fillRect(Math.round((owRef.current.px+.5) / tmj.width * 156) - 2,
-            Math.round((owRef.current.py+.5) / tmj.height * 84) - 2, 5, 5);
-        }
+        if (mini) drawMinimap({ ctx: mini, tmj, realm, profile: p, rt: owRef.current, nowMs: now });
         const nextHint = owRef.current.promptHint;
         const nextHintKey = nextHint ? `${nextHint.kind}:${nextHint.targetId}:${nextHint.labelVi}` : null;
         if (nextHintKey !== hintKey) {
@@ -886,6 +1052,8 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
   const b = battleRef.current;
   const looks: Record<string, string> = Object.fromEntries(selectedLooks.map((o) => [o.heroId, o.movement]));
   const keyOf = (action: ControlAction) => keyLabel(controlCodes(bindings, action)[0]);
+  const zonePuzzles = areaId ? areaPuzzles(areaId) : [];
+  const puzzleSpec = puzzleId ? puzzleById(puzzleId) : undefined;
   const gkDone = realm ? realm.gatekeeperIds.filter((id) => profile.clearedGatekeepers.includes(id)).length : 0;
   const shared = { profile, socket, run, setProfile, busy };
   const page = (id: PageId) => {
@@ -897,7 +1065,10 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
         </>
       );
     }
-    if (id === 'charms') return <CharmsView profile={profile} />;
+    if (id === 'charms') return <CharmsView profile={profile} busy={busy} onForge={(charmId) => void run(() => expeditionApi.upgradeHero(socket, { heroId: profile.activeParty[0], kind: 'charm_forge', charmId }), setProfile)} />;
+    if (id === 'survival') return <SurvivalPage profile={profile} socket={socket} busy={busy} run={run} setProfile={setProfile} flash={flash} />;
+    if (id === 'bestiary') return <BestiaryPage profile={profile} />;
+    if (id === 'quests') return <QuestPage profile={profile} socket={socket} busy={busy} run={run} setProfile={setProfile} flash={flash} />;
     if (id === 'journal') {
       return (
         <div className="ui-page-map">
@@ -931,13 +1102,22 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
           setCinematic(e.target.checked);
           try { localStorage.setItem('astral-expedition.cinematic', e.target.checked ? 'on' : 'off'); } catch { /* chế độ riêng tư */ }
         }} /></label>
+        <label>Tự bấm khi ra đòn (mỗi nhân vật một kiểu) <input type="checkbox" checked={handsOn} onChange={(e) => {
+          setHandsOn(e.target.checked);
+          try { localStorage.setItem('astral-expedition.attack-command', e.target.checked ? 'on' : 'off'); } catch { /* chế độ riêng tư */ }
+        }} /></label>
+        <label>Mức đồ hoạ (bản đồ và trận) <select value={quality} onChange={(e) => {
+          const v = e.target.value as typeof battleOptions.quality;
+          setBattleOption('quality', v); setQuality(v);
+        }}>
+          <option value="auto">Tự chỉnh</option>
+          <option value="high">Cao</option>
+          <option value="low">Thấp (máy yếu)</option>
+        </select></label>
         <label>Âm thanh <input type="checkbox" checked={!quiet} onChange={(e) => {
           setQuiet(!e.target.checked); setExpeditionMuted(!e.target.checked); if (e.target.checked) setExpeditionBgm('overworld');
         }} /></label>
-        <label>Độ khó <select value={profile.difficulty ?? 'standard'} disabled={busy} onChange={(e) => {
-          const difficulty = e.target.value;
-          void run(() => expeditionApi.upgradeHero(socket, { heroId: leaderId, kind: 'difficulty', difficulty }), setProfile);
-        }}><option value="story">Cốt truyện</option><option value="standard">Chuẩn</option><option value="hard">Khó</option></select></label>
+        <DifficultyPicker profile={profile} busy={busy} onApply={applyDifficulty} />
         <button type="button" onClick={onLeave}>Thoát game</button>
       </div>
     );
@@ -984,7 +1164,9 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
           {!tmj && <div className="ui-field-loading">Đang tải bản đồ…</div>}
           {!paused && realm && (
             <>
-              <div className="ui-field-realm">{realm.nameVi}<small>Gác cổng {gkDone}/{realm.gatekeeperIds.length}</small></div>
+              <div className="ui-field-realm">{realm.nameVi}<small>{zonePuzzles.length ? `Câu đố ${zonePuzzles.filter((p) => isPuzzleSolved(profile, p.puzzleId)).length}/${zonePuzzles.length}` : `Gác cổng ${gkDone}/${realm.gatekeeperIds.length}`}</small></div>
+              <SurvivalHud profile={profile} realm={realm} />
+              <QuestTracker profile={profile} mapId={realm.mapId} />
               <canvas className="ui-mini" ref={miniCanvas} width={156} height={84} aria-label="Bản đồ nhỏ" />
               <div className="ui-field-party">{profile.activeParty.map((id) => <img key={id} src={portraitUrl(id)} alt="" />)}</div>
               {hint ? (
@@ -992,13 +1174,50 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
                   <kbd>{keyLabel(controlCodes(bindings, hint.kind === 'grip' ? 'grip' : 'interact')[0])}</kbd> {hint.labelVi}
                 </div>
               ) : (
-                <div className="ui-field-keys"><Keys items={[[`${keyOf('up')}${keyOf('left')}${keyOf('down')}${keyOf('right')}`, 'Di chuyển'], [keyOf('sprint'), 'Chạy'], ['Esc', 'Menu']]} /></div>
+                <div className="ui-field-keys"><Keys items={[[`${keyOf('up')}${keyOf('left')}${keyOf('down')}${keyOf('right')}`, 'Di chuyển'], [keyOf('sprint'), 'Chạy'], ['M', 'Bản đồ'], ['Esc', 'Menu']]} /></div>
               )}
             </>
           )}
+          {puzzleSpec && tmj && realm && (
+            <PuzzlePanel spec={puzzleSpec} theme={realm.theme} rt={owRef.current} map={tmj}
+              onClose={() => { keys.current.clear(); setPuzzleId(null); }}
+              onSolved={async (attempt) => {
+                try {
+                  const r = await expeditionApi.solvePuzzle(socket, attempt);
+                  setProfile(r.profile);
+                  const got = [r.reward?.seal ? `+${r.reward.seal} Ấn Tinh Tú` : '', r.reward?.crystal ? `+${r.reward.crystal} Tinh Thể` : ''].filter(Boolean).join(', ');
+                  flash([r.messageVi, got, ...r.questUpdates.map((u) => u.textVi)].filter(Boolean).join(' · '));
+                  return true;
+                } catch (e) {
+                  flash((e as Error).message);
+                  return false;
+                }
+              }} />
+          )}
+          {worldMap && (
+            <WorldMap profile={profile} rt={owRef.current} busy={busy} onClose={() => { keys.current.clear(); setWorldMap(false); }}
+              onTravel={(anchorId) => void run(() => expeditionApi.fastTravel(socket, anchorId), (r) => {
+                setWorldMap(false);
+                keys.current.clear();
+                owRef.current.px = r.profile.pos.x;
+                owRef.current.py = r.profile.pos.y;
+                owRef.current.immunityUntilMs = performance.now() + 3000;
+                setProfile(r.profile);
+                showTransition('warp', areaSpecOf(r.profile).nameVi);
+                flash([r.messageVi, ...r.questUpdates.map((u) => u.textVi)].filter(Boolean).join(' · '));
+              })} />
+          )}
         </div>
       )}
-      {result && <BattleResultScreen result={result} onClose={closeResult} />}
+      {inBattle && command && (
+        <AttackCommand key={command.key} spec={command.spec} heroId={command.heroId} skill={command.skill} beats={command.beats}
+          startMs={command.startMs} keyHint={keyOf('basic')} onDone={onCommandDone} />
+      )}
+      {talk && !inBattle && (talk.kind === 'npc'
+        ? <NpcDialog npcId={talk.id} profile={profile} socket={socket} busy={busy} run={run} setProfile={setProfile} flash={flash} onClose={() => { keys.current.clear(); setTalk(null); }} />
+        : <LoreReader loreId={talk.id} profile={profile} socket={socket} busy={busy} run={run} setProfile={setProfile} flash={flash} onClose={() => { keys.current.clear(); setTalk(null); }} />)}
+      {result && <BattleResultScreen result={result} difficulty={profile?.difficulty} onClose={closeResult} />}
+      {!inBattle && !result && <FirstDifficultyDialog profile={profile} busy={busy} onApply={applyDifficulty} />}
       {route && !inBattle && (
         <div className="ui-menu">
           {route.screen === 'camp' && (
@@ -1025,8 +1244,11 @@ export default function ExpeditionBoard({ socket, onLeave }: Props) {
         <button onClick={() => void finishBattle()}>Gửi lại kết quả</button>
         <button onClick={() => void retreatBattle()}>Rút lui khỏi trận (không nhận thưởng)</button>
       </div></div>}
-      {transition && <SceneTransition kind={transition.kind} label={transition.label} />}
-      {story && <StoryPlayer key={story.scene.sceneId} scene={story.scene} onDone={finishStory} />}
+      {transition && (
+        <PixelFxTransition kind={transition.kind === 'warp' ? 'zone' : transition.kind} label={transition.label}
+          fallback={<SceneTransition kind={transition.kind === 'dungeon' ? 'warp' : transition.kind} label={transition.label} />} />
+      )}
+      {story && <StoryPlayer key={story.scene.sceneId} scene={story.scene} profile={profile} onDone={finishStory} />}
       {summonResult && summonCine && <SummonCinematic res={summonResult} onDone={() => setSummonCine(false)} onClose={() => setSummonResult(null)} />}
       {summonResult && !summonCine && <SummonResultModal res={summonResult} onClose={() => setSummonResult(null)} />}
       {chapterTip !== null && <ChapterTipModal order={chapterTip} onClose={() => { setChapterTip(null); keys.current.clear(); }} />}
@@ -1066,8 +1288,8 @@ function ControlSettings({ bindings, onChange }: { bindings: ControlBindings; on
   }, [bindings,capture]);
   return <section className="exp-control-settings">
     <h3>Phím điều khiển</h3>
-    {(['field','battle'] as const).map((group) => <fieldset key={group}>
-      <legend>{group === 'field' ? 'Khám phá' : 'Chiến đấu'}</legend>
+    {(['field','battle','realtime'] as const).map((group) => <fieldset key={group}>
+      <legend>{group === 'field' ? 'Khám phá' : group === 'battle' ? 'Chiến đấu' : 'Né đòn và Loạn Đả'}</legend>
       {CONTROL_LIST.filter((entry) => entry.group === group).map((entry) => <div className="exp-control-row" key={entry.id}>
         <span>{entry.label}</span>
         <button type="button" aria-label={`Đổi phím ${entry.label}`} className={capture === entry.id ? 'on' : ''}
