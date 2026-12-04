@@ -108,3 +108,57 @@ export function drawMeadowScenery(params: {
     } });
   }
 }
+
+// ------------------------------------------------------------------ lớp che (tán cây, mái nhà)
+
+interface Occluder { x: number; y: number; w: number; h: number; sx: number; sy: number; sortY: number; alpha: number }
+const occluderCache = new WeakMap<TiledTmjMap, Occluder[]>();
+
+function occludersOf(tmj: TiledTmjMap): Occluder[] {
+  let list = occluderCache.get(tmj);
+  if (!list) {
+    list = [];
+    for (const o of tmj.layers.find((layer) => layer.name === 'occluders')?.objects ?? []) {
+      const prop = (name: string) => Number(o.properties?.find((p) => p.name === name)?.value);
+      const sx = prop('sx'), sy = prop('sy'), sortY = prop('sortY');
+      if (!(o.width && o.height) || !Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(sortY)) continue;
+      list.push({ x: o.x, y: o.y, w: o.width, h: o.height, sx, sy, sortY, alpha: 1 });
+    }
+    occluderCache.set(tmj, list);
+  }
+  return list;
+}
+
+/** Vẽ vật che theo thứ tự y; vật nào phủ lên người dẫn đầu thì mờ dần để vẫn thấy nhân vật. */
+export function drawOccluders(params: {
+  ctx: CanvasRenderingContext2D;
+  tmj: TiledTmjMap;
+  /** id vùng gốc hoặc id khu con */
+  areaId: string;
+  camX: number;
+  camY: number;
+  viewW: number;
+  viewH: number;
+  leaderX: number;
+  leaderY: number;
+  dt: number;
+  drawables: Drawable[];
+}): void {
+  const { ctx, tmj, camX, camY, viewW, viewH, leaderX, leaderY, dt, drawables } = params;
+  const img = getCachedImage(`maps/${params.areaId}/occluders.png`);
+  if (!img) return;
+  const bodyX = leaderX * tmj.tilewidth + 16, bodyTop = leaderY * tmj.tileheight - 22, bodyBottom = leaderY * tmj.tileheight + 18;
+  const k = 1 - Math.exp(-9 * dt);
+  for (const o of occludersOf(tmj)) {
+    const x = Math.round(o.x - camX), y = Math.round(o.y - camY);
+    if (x > viewW || y > viewH || x + o.w < 0 || y + o.h < 0) { o.alpha = 1; continue; }
+    const covers = o.sortY > leaderY && bodyX + 9 > o.x + 4 && bodyX - 9 < o.x + o.w - 4 && bodyBottom > o.y + 6 && bodyTop < o.y + o.h - 6;
+    o.alpha += ((covers ? 0.45 : 1) - o.alpha) * k;
+    if (!covers && o.alpha > 0.98) o.alpha = 1;
+    drawables.push({ sortY: o.sortY, draw: () => {
+      if (o.alpha < 1) ctx.globalAlpha = o.alpha;
+      ctx.drawImage(img, o.sx, o.sy, o.w, o.h, x, y, o.w, o.h);
+      ctx.globalAlpha = 1;
+    } });
+  }
+}

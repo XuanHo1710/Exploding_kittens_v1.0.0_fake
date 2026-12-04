@@ -17,7 +17,7 @@ export interface TiledTmjMap {
     width: number;
     height: number;
     data: number[];
-    objects?: Array<{ name: string; type: string; x: number; y: number; visible?: boolean; properties?: Array<{ name: string; value: unknown }> }>;
+    objects?: Array<{ name: string; type: string; x: number; y: number; width?: number; height?: number; visible?: boolean; properties?: Array<{ name: string; value: unknown }> }>;
   }>;
 }
 
@@ -126,13 +126,20 @@ export function loadExpeditionImage(relPath: string): Promise<HTMLImageElement> 
   return p;
 }
 
-export function loadRealmTmj(mapId: RealmMapId): Promise<TiledTmjMap> {
-  const rel = `maps/${mapId}/${mapId}.tmj`;
+/** Bỏ một ảnh khỏi bộ nhớ (mảnh nền ở khu đã rời đi). */
+export function forgetExpeditionImage(relPath: string): void {
+  imgReady.delete(relPath);
+  imgCache.delete(relPath);
+}
+
+/** `areaId` = id vùng gốc hoặc id khu con. */
+export function loadRealmTmj(areaId: string): Promise<TiledTmjMap> {
+  const rel = `maps/${areaId}/${areaId}.tmj`;
   const existing = tmjCache.get(rel);
   if (existing) return existing;
 
   const p = fetch(expeditionAssetUrl(rel)).then(async (res) => {
-    if (!res.ok) throw new Error(`Không tải được bản đồ ${mapId} (${res.status})`);
+    if (!res.ok) throw new Error(`Không tải được bản đồ ${areaId} (${res.status})`);
     return (await res.json()) as TiledTmjMap;
   }).catch((error: unknown) => {
     tmjCache.delete(rel);
@@ -142,8 +149,13 @@ export function loadRealmTmj(mapId: RealmMapId): Promise<TiledTmjMap> {
   return p;
 }
 
+/** Bản đồ (vùng gốc hay khu con) rộng hơn 4096 px (128 ô 32 px) không có ảnh nền nguyên khối, chỉ có các mảnh 1024 px `terrain-<x>-<y>.png`. */
+export const terrainIsChunked = (widthTiles: number, heightTiles: number): boolean =>
+  Math.max(widthTiles, heightTiles) * 32 > 4096;
+
 export async function preloadOverworldAssets(params: {
-  mapId: RealmMapId;
+  /** id vùng gốc hoặc id khu con (xem `areaIdOf`) */
+  mapId: string;
   theme: string;
   leaderHeroId: string;
   leaderMovementPath?: string;
@@ -158,17 +170,22 @@ export async function preloadOverworldAssets(params: {
     loadExpeditionImage('structures/realm-warp-gate/realm-warp-gate.png'),
     loadExpeditionImage(params.leaderMovementPath ?? `units/heroes/${params.leaderHeroId}-movement.png`),
     loadExpeditionImage(`units/heroes/${params.leaderHeroId}-portrait.png`),
-    loadExpeditionImage(`maps/${params.mapId}/terrain.png`).catch(() => undefined),
     loadExpeditionImage(`structures/${params.theme}/rest-anchor-flag.png`).catch(() => undefined),
     loadExpeditionImage(`structures/${params.theme}/realm-warp-gate.png`).catch(() => undefined),
     loadExpeditionImage(`structures/${params.theme}/monuments.png`).catch(() => undefined),
+    // lớp che (tán cây, mái nhà) và sheet 8 hướng: bản nào chưa vẽ thì bỏ qua, bên vẽ tự lùi về ảnh cũ
+    loadExpeditionImage(`maps/${params.mapId}/occluders.png`).catch(() => undefined),
+    loadExpeditionImage((params.leaderMovementPath ?? `units/heroes/${params.leaderHeroId}-movement.png`).replace(/-movement\.png$/, '-movement8.png')).catch(() => undefined),
   ];
   for (const arch of params.gatekeeperArchetypes) {
     jobs.push(loadExpeditionImage(`units/gatekeepers/${arch}-movement.png`));
   }
   if (params.theme === 'meadow') jobs.push(loadExpeditionImage(MEADOW_LANDSCAPE_ATLAS).catch(() => undefined));
   for (const rel of params.extraSheets ?? []) jobs.push(loadExpeditionImage(rel).catch(() => undefined));
-  const [tmj] = await Promise.all([loadRealmTmj(params.mapId), ...jobs]);
+  const tmjJob = loadRealmTmj(params.mapId);
+  // nền nguyên khối chỉ bản đồ nhỏ mới có; bản đồ lớn tự nạp từng mảnh khi cần (overworld-areas)
+  jobs.push(tmjJob.then((t) => (terrainIsChunked(t.width, t.height) ? undefined : loadExpeditionImage(`maps/${params.mapId}/terrain.png`).catch(() => undefined))));
+  const [tmj] = await Promise.all([tmjJob, ...jobs]);
   return tmj;
 }
 

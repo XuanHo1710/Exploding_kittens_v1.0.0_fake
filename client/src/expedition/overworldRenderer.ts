@@ -1,710 +1,175 @@
 /**
- * 60 FPS 2D Pixel Overworld Canvas Renderer (`overworldRenderer.ts`)
- * Renders the 7 Living Realms (`.tmj`), 8-frame synchronized liquid/aurora tiles,
- * 48-frame party leader (`idle`/`walk` x 4 directions), 4-frame Rest Anchor flags,
- * 4-frame Boss/Realm Warp Archways, Treasure Chests, and 24-frame patrolling Gatekeepers!
+ * Bản đồ đi lại: ghép nền, vật đứng, đơn vị, thời tiết, ánh sáng, sương khám phá thành một khung hình.
+ * Phần việc nặng nằm ở các file overworld-*.ts; file này giữ đúng các hàm mà ExpeditionBoard đang gọi.
  */
 
 import {
   EXPEDITION_BOSSES_BY_ID,
-  EXPEDITION_MONSTERS_BY_ID,
-  EXPEDITION_WILD_PACKS,
-  type WildPackSpec,
   EXPEDITION_GATEKEEPERS_BY_ID,
+  isAnchorOpen,
+  areaIdOf,
+  bossSealMissingVi,
+  openKeys,
+  type Direction8,
   type ExpeditionProfile,
-  type GatekeeperEncounter,
+  type NpcMarker,
   type RealmMapSpec,
-  isEncounterDefeated,
 } from '../../../shared/src';
-import { getCachedImage, type TiledTmjMap } from './assetLoader';
-import { drawMeadowCurrent, drawMeadowGrassCover, drawMeadowScenery } from './overworldScenery';
+import {
+  areaDaylight, drawChampion, drawHazards, drawPortals, drawPuzzles, drawTorches, isDungeon, pieceAt, terrainPieces, warmAreaFx,
+} from './overworld-areas';
+import * as areaModule from './overworld-areas';
+import { cameraZoom, fitViewSize, horizonOf, resetZoom, stepCamera } from './overworld-camera';
+import { battleOptions } from './battle-options';
+import {
+  OVERWORLD_VIEW_H,
+  OVERWORLD_VIEW_W,
+  TILE,
+  clamp,
+  dirTo,
+  ease,
+  guard,
+  hash,
+  isEncounterPresent,
+  isTileWalkable,
+  lerp,
+  mapCrossings,
+  npcsHere,
+  reducedMotion,
+  resetPen,
+  respawnProgress,
+  simOf,
+  tidyProfile,
+  wildPacksOf,
+  type Drawable,
+  type OverworldRuntimeState,
+  type Theme,
+} from './overworld-core';
+import { drawWorldFog, fogOf, questInfo, updateFog } from './overworld-explore';
+import { drawPrints, drawPuffs, setGroundFxQuality } from './overworld-groundfx';
+import { darkLevelAt, darkSight, darkenDay, drawGlow, drawLighting, lanternLevel, parseColor, type LightSource } from './overworld-light';
+import { resetSim } from './overworld-motion';
+import { barrierGroups, drawBarrier, drawChests, drawCrossing, drawLore, drawNodes, drawPackBadge, packBadgeOf, themeRgb } from './overworld-places';
+import { drawMark, drawPopIn, drawRespawnGlow, drawShadow, drawText, drawUnit, lazyImage, pixelText, unitMissing, unitSeed, unitSheet } from './overworld-sprites';
+import {
+  TIER_SCALE, drawBackdrop, drawCloudShadows, drawFalls, drawGrassSway, drawHighClouds, drawSkyReflection, drawWaterTile, drawWeatherOver, drawWeatherUnder,
+  glowingWaterNear, tierFor, windStep, type Tier, type WeatherView,
+} from './overworld-weather';
+import { drawFauna, guardOf, packOf, wildSheetOf } from './overworld-wildlife';
+import { drawMeadowGrassCover, drawMeadowScenery, drawOccluders } from './overworldScenery';
+import { drawAlert, loopMoments, replaced, warmMoments, watchMoments } from './overworld-fx';
+import { warmWorldFx, worldFx } from './pixelfx-world';
+import { boardCenter, drawFieldBoard } from './puzzle-field';
+import { getCachedImage, type TiledTmjMap } from './store';
 
-export type Direction4 = 0 | 1 | 2 | 3; // 0=down, 1=left, 2=right, 3=up
-export type CrossingKind = 'ladder' | 'grip' | 'rope';
-type Point = { x: number; y: number };
-type Crossing = { id: string; kind: CrossingKind; from: Point; to: Point };
-type EncounterContact = { kind: 'gatekeeper' | 'wild'; targetId: string };
-const crossingCache = new WeakMap<TiledTmjMap, Crossing[]>();
-const accessibleCache = new WeakMap<TiledTmjMap, { key: string; cells: Set<number> }>();
-const CROSSING_STYLE: Record<CrossingKind, { label: string; color: string; icon: string; duration: number }> = {
-  ladder: { label: 'Leo thang', color: '#e5aa64', icon: 'H', duration: 800 },
-  grip: { label: 'Nhảy bám', color: '#83d1e5', icon: '↑', duration: 420 },
-  rope: { label: 'Đu dây', color: '#b7de91', icon: '↗', duration: 790 },
-};
+export {
+  OVERWORLD_VIEW_H,
+  OVERWORLD_VIEW_W,
+  getPatrolPosition,
+  isEncounterPresent,
+  isTileWalkable,
+  mapCrossings,
+  recoverOverworldPosition,
+  respawnProgress,
+  startCrossing,
+  wildPacksOf,
+} from './overworld-core';
+export type { CrossingKind, Direction4, EncounterContact, OverworldRuntimeState } from './overworld-core';
+export { drawMinimap } from './overworld-explore';
+export { RUN_SPEED, WALK_SPEED, stepOverworldPhysics } from './overworld-motion';
+export { wildSheetOf } from './overworld-wildlife';
 
-export function mapCrossings(tmj: TiledTmjMap): Crossing[] {
-  const cached = crossingCache.get(tmj);
-  if (cached) return cached;
-  const crossings: Crossing[] = [];
-  for (const object of tmj.layers.find((layer) => layer.name === 'traversal')?.objects ?? []) {
-    if (object.type !== 'ladder' && object.type !== 'grip' && object.type !== 'rope') continue;
-    const x = object.properties?.find((property) => property.name === 'toX')?.value;
-    const y = object.properties?.find((property) => property.name === 'toY')?.value;
-    if (typeof x !== 'number' || typeof y !== 'number' || !Number.isInteger(x) || !Number.isInteger(y)) continue;
-    crossings.push({ id: object.name, kind: object.type, from: {x:Math.floor(object.x/TILE), y:Math.floor(object.y/TILE)}, to: {x,y} });
+// ------------------------------------------------------------------ khung nhìn theo màn hình
+
+let viewCheckedAt = -1e9;
+const screen = { w: 0, h: 0 };
+/**
+ * Chọn khung nhìn sao cho mỗi px game được phóng đúng số nguyên lần px màn hình (2×, 3×…), nhờ vậy nét đều.
+ * Màn nhỏ dùng 1,5×. Cỡ màn hình chỉ đo lại vài lần mỗi giây; thu phóng (`zoom` < 1 = kéo ra xa) áp mỗi khung.
+ */
+function fitView(canvas: HTMLCanvasElement, nowMs: number, zoom: number): void {
+  if (nowMs - viewCheckedAt >= 400) {
+    viewCheckedAt = nowMs;
+    const dpr = typeof devicePixelRatio === 'number' && devicePixelRatio > 0 ? devicePixelRatio : 1;
+    screen.w = Math.round(canvas.clientWidth * dpr);
+    screen.h = Math.round(canvas.clientHeight * dpr);
   }
-  crossingCache.set(tmj, crossings);
-  return crossings;
+  const { w, h } = fitViewSize(screen.w, screen.h, zoom, OVERWORLD_VIEW_W, OVERWORLD_VIEW_H);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
 }
 
-export interface OverworldRuntimeState {
-  px: number; // tile-space X (e.g. 4.0 .. 49.0)
-  py: number; // tile-space Y
-  dir: Direction4;
-  moving: boolean;
-  immunityUntilMs: number;
-  /**
-   * Hiệu ứng hồi sinh sau khi nghỉ lửa trại: quái trong `ids` hiện dần (pop-in) từ `startMs`.
-   * `startMs = Infinity` = còn ẩn (màn nghỉ ngơi đang hiện). Quái có trên bản đồ hay không do `profile.defeatedSinceRest` quyết định.
-   */
-  respawnFx?: { startMs: number; ids: readonly string[] };
-  /** Hiệu ứng mở rương: nắp bật, cột sáng vàng, xu văng, chữ phần thưởng bay lên. */
-  chestFx?: { chestId: string; startMs: number; seal: number; crystal: number };
-  travel?: { from: Point; to: Point; kind: CrossingKind; startedAt: number };
-  lift?: number;
-  promptHint: {
-    kind: 'anchor' | 'chest' | 'boss' | 'exit_portal' | 'back_portal' | CrossingKind;
-    labelVi: string;
-    targetId: string;
-  } | null;
+// ------------------------------------------------------------------ mức đồ hoạ, vùng tối
+
+let tier: Tier = 2;
+let tierAt = 0;
+/** Mức đồ hoạ của cảnh: theo tuỳ chọn Chất lượng hình có sẵn (Tự chỉnh / Cao / Thấp) và thời gian vẽ thật. */
+function sceneTier(nowMs: number): Tier {
+  const next = tierFor(battleOptions.quality, overworldPerf.avgMs, tier, nowMs - tierAt);
+  if (next !== tier) { tier = next; tierAt = nowMs; }
+  return tier;
 }
 
-const TILE = 32;
-export const OVERWORLD_VIEW_W = 1088;
-export const OVERWORLD_VIEW_H = 608;
+/** Hàm `darkAt` của phần bẫy (nếu đã có). Tra bằng tên để chưa có thì vẫn biên dịch được. */
+const DARK_AT_KEY = 'darkAt';
+const darkAtOfAreas = () => (areaModule as unknown as Record<string, unknown>)[DARK_AT_KEY] as ((tmj: TiledTmjMap, tileX: number, tileY: number) => unknown) | undefined;
+/** độ tối hiện tại, tiến dần tới độ tối của chỗ đứng */
+let darkNow = 0;
+/** các đoạn nước liền nhau trong khung nhìn: [ô đầu, ô cuối, hàng] lặp lại (dùng lại mảng, không tạo mới) */
+const waterRuns: number[] = [];
 
-export function isTileWalkable(
-  tmj: TiledTmjMap,
-  tx: number,
-  ty: number,
-  realm: RealmMapSpec,
-  clearedGatekeepers: readonly string[],
-): boolean {
-  if (tx < 0 || ty < 0 || tx >= tmj.width || ty >= tmj.height) return false;
-  const layer = tmj.layers[0];
-  const gid = layer.data[ty * tmj.width + tx] ?? 4;
-  if (gid === 4 || gid === 5) return false;
-  if (gid === 7) {
-    // Check which Gatekeeper owns this barrier tile
-    for (const gkId of realm.gatekeeperIds) {
-      const gk = EXPEDITION_GATEKEEPERS_BY_ID[gkId];
-      if (!gk) continue;
-      if (gk.gateBarrierTiles.some(([bx, by]) => bx === tx && by === ty)) {
-        return clearedGatekeepers.includes(gkId);
-      }
-    }
-  }
-  return gid === 1 || gid === 2 || gid === 3 || gid === 6 || gid === 8;
+// ------------------------------------------------------------------ đo thời gian vẽ
+
+export const overworldPerf = { frames: 0, avgMs: 0, maxMs: 0, samples: [] as number[] };
+function recordPerf(ms: number): void {
+  const s = overworldPerf.samples;
+  s.push(ms);
+  if (s.length > 300) s.shift();
+  overworldPerf.frames += 1;
+  overworldPerf.avgMs += (ms - overworldPerf.avgMs) * 0.04;
+  overworldPerf.maxMs = Math.max(overworldPerf.maxMs * 0.998, ms);
+}
+/** Chỉ khi phát triển: cho script kiểm thử đọc thời gian vẽ và dời chỗ nhân vật. */
+function exposeForTests(rt: OverworldRuntimeState, realm: RealmMapSpec): void {
+  if (!import.meta.env.DEV) return;
+  (window as unknown as { __astralOverworld?: unknown }).__astralOverworld = { perf: overworldPerf, rt, realm, sim: simOf(rt) };
 }
 
-function accessibleCells(tmj: TiledTmjMap, realm: RealmMapSpec, cleared: readonly string[]): Set<number> {
-  const key = realm.gatekeeperIds.filter((id) => cleared.includes(id)).join('|');
-  const cached = accessibleCache.get(tmj);
-  if (cached?.key === key) return cached.cells;
-  const { width } = tmj;
-  const index = ({ x, y }: Point) => y * width + x;
-  const links = new Map<number, Point>();
-  for (const { from, to } of mapCrossings(tmj)) {
-    links.set(index(from), to);
-    links.set(index(to), from);
-  }
-  const cells = new Set<number>();
-  const queue: Point[] = [];
-  const visit = (point: Point) => {
-    const i = index(point);
-    if (!cells.has(i) && isTileWalkable(tmj, point.x, point.y, realm, cleared)) {
-      cells.add(i);
-      queue.push(point);
-    }
-  };
-  visit(realm.spawn);
-  for (let i = 0; i < queue.length; i++) {
-    const { x, y } = queue[i];
-    visit({ x: x-1, y }); visit({ x: x+1, y }); visit({ x, y: y-1 }); visit({ x, y: y+1 });
-    const landing = links.get(index(queue[i]));
-    if (landing) visit(landing);
-  }
-  accessibleCache.set(tmj, { key, cells });
-  return cells;
-}
-
-/** Repair the display position after a map revision or a blocked landing. */
-export function recoverOverworldPosition(rt: OverworldRuntimeState, tmj: TiledTmjMap, realm: RealmMapSpec,
-  profile: ExpeditionProfile, nowMs: number): boolean {
-  if (rt.travel) return false;
-  const cleared = profile.clearedGatekeepers;
-  const cells = accessibleCells(tmj, realm, cleared);
-  const isSafe = (x: number, y: number) =>
-    isTileWalkable(tmj, x, y, realm, cleared) && cells.has(y * tmj.width + x);
-  if (Number.isFinite(rt.px) && Number.isFinite(rt.py) && isSafe(Math.round(rt.px), Math.round(rt.py))) return false;
-
-  // Ưu tiên đẩy sang ô an toàn GẦN NHẤT (không dịch chuyển cả bản đồ về trạm nghỉ sau mỗi trận)
-  if (Number.isFinite(rt.px) && Number.isFinite(rt.py)) {
-    const cx = Math.round(rt.px), cy = Math.round(rt.py);
-    for (let r = 1; r <= 8; r++) {
-      let best: { x: number; y: number; d: number } | undefined;
-      for (let y = cy - r; y <= cy + r; y++) {
-        for (let x = cx - r; x <= cx + r; x++) {
-          if (Math.max(Math.abs(x - cx), Math.abs(y - cy)) !== r || !isSafe(x, y)) continue;
-          const d = Math.hypot(x - rt.px, y - rt.py);
-          if (!best || d < best.d) best = { x, y, d };
-        }
-      }
-      if (best) {
-        rt.px = best.x;
-        rt.py = best.y;
-        rt.moving = false;
-        rt.lift = 0;
-        return true;
-      }
-    }
-  }
-
-  const anchor = realm.restAnchors.find((entry) => entry.anchorId === profile.lastRestAnchorId);
-  const point = anchor && isSafe(anchor.x, anchor.y) ? anchor : realm.spawn;
-  rt.px = point.x;
-  rt.py = point.y;
-  rt.moving = false;
-  rt.lift = 0;
-  rt.promptHint = null;
-  rt.immunityUntilMs = nowMs + 1200;
-  return true;
-}
-
-export function getPatrolPosition(gk: GatekeeperEncounter, nowMs: number): { x: number; y: number; dir: Direction4 } {
-  if (gk.patrolWaypoints.length < 2) return { x: gk.x, y: gk.y, dir: 0 };
-  const [x0, y0] = gk.patrolWaypoints[0];
-  const [x1, y1] = gk.patrolWaypoints[1];
-  const cycle = (nowMs % 4400) / 4400; // smooth ping-pong patrol
-  const t = cycle < 0.5 ? cycle * 2 : (1 - cycle) * 2;
-  const x = x0 + (x1 - x0) * t;
-  const y = y0 + (y1 - y0) * t;
-  const dir: Direction4 = cycle < 0.5 ? 0 : 3;
-  return { x, y, dir };
-}
-
-export function wildPacksOf(realm: RealmMapSpec): WildPackSpec[] {
-  return EXPEDITION_WILD_PACKS.filter((w) => w.mapId === realm.mapId);
-}
-
-export function getWildPosition(w: WildPackSpec, nowMs: number, tmj: TiledTmjMap): { x: number; y: number; dir: Direction4 } {
-  const seed = w.x * 13 + w.y * 7;
-  const t = nowMs / 1000 + seed;
-  const x = w.x + Math.sin(t * 0.45) * 1.4;
-  const y = w.y + Math.sin(t * 0.31 + 1.3) * 0.6;
-  const gid = tmj.layers[0].data[Math.round(y) * tmj.width + Math.round(x)];
-  if (gid !== 1 && gid !== 2 && gid !== 3) return { x: w.x, y: w.y, dir: 0 };
-  const dx = Math.cos(t * 0.45);
-  const dir: Direction4 = Math.abs(dx) > 0.35 ? (dx < 0 ? 1 : 2) : 0;
-  return { x, y, dir };
-}
-
-const RESPAWN_FX_MS = 900;
+// ------------------------------------------------------------------ công trình cũ (lớp "structures")
 
 const MONUMENT_INDEX: Record<string, number> = { obelisk: 0, arch: 1, statue: 2, tower: 3 };
-/** điểm phát sáng trong ô 128×128 của từng loại công trình */
 const MONUMENT_GLOW: Record<string, readonly [number, number, number]> = {
   obelisk: [64, 60, 30], arch: [62, 28, 20], statue: [92, 14, 18], tower: [64, 64, 24],
 };
-const THEME_GLOW: Record<string, string> = {
-  meadow: '120,255,170', snow: '140,220,255', desert: '255,200,90', underwater: '90,240,230',
-  volcano: '255,120,40', night: '200,140,255', aurora: '130,255,200',
-};
 
-/** Công trình (tháp rune, cổng vòm, tượng, tháp canh): vẽ theo thứ tự y + quầng sáng nhịp nhàng. */
-function drawMonuments(ctx: CanvasRenderingContext2D, tmj: TiledTmjMap, theme: string, camX: number, camY: number, nowMs: number,
-  drawables: { sortY: number; draw: () => void }[]): void {
+function drawMonuments(ctx: CanvasRenderingContext2D, tmj: TiledTmjMap, theme: Theme, camX: number, camY: number, viewW: number, viewH: number,
+  nowMs: number, drawables: Drawable[], lights: LightSource[]): void {
   const atlas = getCachedImage(`structures/${theme}/monuments.png`);
   const layer = tmj.layers.find((l) => l.name === 'structures');
   if (!atlas || !layer?.objects) return;
+  const rgb = themeRgb(theme);
   for (const o of layer.objects) {
     const idx = MONUMENT_INDEX[o.type];
     if (idx === undefined) continue;
-    const x = Math.round(o.x - camX - 64);
-    const y = Math.round(o.y - camY - 122);
-    if (x < -140 || y < -140 || x > OVERWORLD_VIEW_W + 10 || y > OVERWORLD_VIEW_H + 10) continue;
+    const x = Math.round(o.x - camX - 64), y = Math.round(o.y - camY - 122);
+    if (x < -200 || y < -200 || x > viewW + 80 || y > viewH + 80) continue;
+    const [gx, gy, gr] = MONUMENT_GLOW[o.type];
+    lights.push({ x: x + camX + gx, y: y + camY + gy, radius: gr * 3.2, color: rgb, seed: hash(o.x) });
     drawables.push({
       sortY: o.y / TILE - 0.6,
       draw: () => {
         ctx.drawImage(atlas, idx * 128, 0, 128, 128, x, y, 128, 128);
-        const [gx, gy, gr] = MONUMENT_GLOW[o.type];
-        const pulse = 0.5 + 0.5 * Math.sin(nowMs / 520 + o.x * 0.01);
-        const g = ctx.createRadialGradient(x + gx, y + gy, 2, x + gx, y + gy, gr * (1.2 + pulse * 0.5));
-        g.addColorStop(0, `rgba(${THEME_GLOW[theme] ?? '255,255,255'}, ${0.28 + pulse * 0.25})`);
-        g.addColorStop(1, `rgba(${THEME_GLOW[theme] ?? '255,255,255'}, 0)`);
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.fillStyle = g;
-        ctx.fillRect(x + gx - gr * 2, y + gy - gr * 2, gr * 4, gr * 4);
-        ctx.restore();
+        drawGlow(ctx, x + gx, y + gy, gr * 1.4, rgb, 0.22 + 0.14 * Math.sin(nowMs / 620 + o.x * 0.01));
       },
     });
   }
 }
 
-const AURORA_BANDS = [
-  { base: 0.1, amp: 26, freq: 0.0042, speed: 0.00021, color: [90, 255, 170], height: 120, alpha: 0.2 },
-  { base: 0.2, amp: 34, freq: 0.0031, speed: -0.00016, color: [70, 220, 235], height: 90, alpha: 0.15 },
-  { base: 0.04, amp: 20, freq: 0.0056, speed: 0.00027, color: [170, 120, 255], height: 80, alpha: 0.14 },
-  { base: 0.3, amp: 18, freq: 0.0049, speed: 0.00012, color: [250, 120, 210], height: 54, alpha: 0.09 },
-] as const;
+// ------------------------------------------------------------------ khung hình chính
 
-/** Màn cực quang: mỗi dải là chuỗi cột sáng mảnh, chân sáng đậm mờ dần lên trên, uốn theo sóng và trôi chậm. */
-function drawAuroraCurtains(ctx: CanvasRenderingContext2D, nowMs: number, camX: number): void {
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  for (const b of AURORA_BANDS) {
-    const [r, g, bl] = b.color;
-    for (let x = 0; x < OVERWORLD_VIEW_W; x += 4) {
-      const wx = x + camX * 0.35; // trôi chậm hơn mặt đất → cảm giác ở rất xa trên trời
-      const wave = Math.sin(wx * b.freq + nowMs * b.speed * 6) * b.amp + Math.sin(wx * b.freq * 2.7 + nowMs * b.speed * 11) * b.amp * 0.4;
-      const y = OVERWORLD_VIEW_H * b.base + wave;
-      const flicker = 0.65 + 0.35 * Math.sin(wx * 0.021 + nowMs * 0.0013) * Math.sin(wx * 0.007 - nowMs * 0.0007);
-      const hgt = b.height * (0.7 + 0.3 * Math.sin(wx * 0.013 + nowMs * 0.0009));
-      const grad = ctx.createLinearGradient(0, y + hgt, 0, y);
-      grad.addColorStop(0, `rgba(${r}, ${g}, ${bl}, ${b.alpha * flicker})`);
-      grad.addColorStop(0.35, `rgba(${r}, ${g}, ${bl}, ${b.alpha * 0.55 * flicker})`);
-      grad.addColorStop(1, `rgba(${r}, ${g}, ${bl}, 0)`);
-      ctx.fillStyle = grad;
-      ctx.fillRect(x, y, 4, hgt);
-    }
-  }
-  ctx.restore();
-}
+const WARM = [255, 196, 122] as const;
+const LANTERN = [242, 214, 176] as const;
 
-const GRASS_BLADES = ['#2f6e30', '#3f8a3a', '#5aa64a', '#7cc05c'];
-/** Đứng trong đồng cỏ cao (gid 2): vẽ một dải ngọn cỏ đung đưa che phần chân của sprite. */
-function drawGrassCover(ctx: CanvasRenderingContext2D, tmj: TiledTmjMap, tileX: number, tileY: number, footX: number, footY: number, nowMs: number) {
-  if (tmj.layers[0].data[Math.round(tileY) * tmj.width + Math.round(tileX)] !== 2) return;
-  ctx.save();
-  for (let i = 0; i < 13; i++) {
-    const bx = footX - 19 + i * 3 + ((i * 7) % 3);
-    const h = 9 + ((i * 5) % 6);
-    const sway = Math.sin(nowMs / 420 + i * 0.9) * 2;
-    ctx.strokeStyle = GRASS_BLADES[i % GRASS_BLADES.length];
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(bx, footY + 3);
-    ctx.lineTo(bx + sway, footY + 3 - h);
-    ctx.stroke();
-  }
-  ctx.restore();
-}
-
-/** 0 = chưa hiện, 1 = hiện đầy đủ. Quái đang hiện dần chưa chạm được (tránh vào trận ngay khi vừa hồi sinh). */
-export function respawnProgress(rt: OverworldRuntimeState, id: string, nowMs: number): number {
-  const fx = rt.respawnFx;
-  if (!fx || !fx.ids.includes(id)) return 1;
-  if (!Number.isFinite(fx.startMs)) return 0;
-  return Math.max(0, Math.min(1, (nowMs - fx.startMs) / RESPAWN_FX_MS));
-}
-
-/** Quái còn trên bản đồ = chưa bị hạ kể từ lần nghỉ gần nhất (Gác Cổng đã mở cổng vẫn đứng gác lại sau khi nghỉ). */
-export function isEncounterPresent(profile: ExpeditionProfile, id: string): boolean {
-  // Gác Cổng = boss mini: hạ rồi là hạ VĨNH VIỄN (nghỉ lửa trại không hồi sinh)
-  if (id.includes('_gk_')) return !profile.clearedGatekeepers.includes(id);
-  return !isEncounterDefeated(profile, id);
-}
-
-/** Vẽ sprite với độ mờ + nảy nhẹ từ chân (k: 0 → 1). */
-function drawPopIn(ctx: CanvasRenderingContext2D, k: number, footX: number, footY: number, draw: () => void) {
-  if (k >= 1) { draw(); return; }
-  const e = 1 - (1 - k) ** 3;
-  const sy = 0.55 + 0.45 * e + Math.sin(k * Math.PI) * 0.12;
-  const sx = 1.12 - 0.12 * e;
-  ctx.save();
-  ctx.globalAlpha = e;
-  ctx.translate(footX, footY);
-  ctx.scale(sx, sy);
-  ctx.translate(-footX, -footY);
-  draw();
-  ctx.restore();
-}
-
-/** Vòng sáng ấm + tia lấp lánh bay lên khi quái hồi sinh. */
-function drawRespawnGlow(ctx: CanvasRenderingContext2D, cx: number, cy: number, k: number) {
-  if (k >= 1) return;
-  const fade = 1 - k;
-  const r = 10 + 30 * Math.sqrt(k);
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  const glow = ctx.createRadialGradient(cx, cy, 2, cx, cy, r + 10);
-  glow.addColorStop(0, `rgba(255, 214, 150, ${0.55 * fade})`);
-  glow.addColorStop(0.6, `rgba(255, 170, 90, ${0.25 * fade})`);
-  glow.addColorStop(1, 'rgba(255, 170, 90, 0)');
-  ctx.fillStyle = glow;
-  ctx.fillRect(cx - r - 12, cy - r - 12, (r + 12) * 2, (r + 12) * 2);
-  ctx.strokeStyle = `rgba(255, 228, 170, ${0.8 * fade})`;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.ellipse(cx, cy + 20, r, r * 0.34, 0, 0, Math.PI * 2);
-  ctx.stroke();
-  for (let i = 0; i < 6; i++) {
-    const a = (i / 6) * Math.PI * 2 + k * 2.4;
-    const d = 6 + k * 34;
-    ctx.fillStyle = `rgba(255, 240, 200, ${fade})`;
-    ctx.fillRect(Math.round(cx + Math.cos(a) * d), Math.round(cy - k * 26 + Math.sin(a) * d * 0.5), 2, 2);
-  }
-  ctx.restore();
-}
-
-export function wildSheetOf(monsterId: string): string {
-  const m = EXPEDITION_MONSTERS_BY_ID[monsterId];
-  return `units/${m?.dir ?? 'monsters'}/${monsterId}-movement.png`;
-}
-
-export function startCrossing(rt: OverworldRuntimeState, tmj: TiledTmjMap, realm: RealmMapSpec,
-  profile: ExpeditionProfile, nowMs: number, action: 'interact' | 'grip'): boolean {
-  const hint = rt.promptHint;
-  if (!hint || rt.travel || (action === 'grip' ? hint.kind !== 'grip' : hint.kind !== 'ladder' && hint.kind !== 'rope')) return false;
-  const link = mapCrossings(tmj).find((entry) => entry.id === hint.targetId);
-  if (!link) return false;
-  const at = (p: Point) => Math.hypot(rt.px-p.x, rt.py-p.y);
-  const nearFrom = at(link.from) <= at(link.to);
-  if (at(nearFrom ? link.from : link.to) > 1.15) return false;
-  const to = nearFrom ? link.to : link.from;
-  if (!isTileWalkable(tmj,to.x,to.y,realm,profile.clearedGatekeepers)) return false;
-  const dx = to.x-rt.px, dy = to.y-rt.py;
-  rt.dir = Math.abs(dx) > Math.abs(dy) ? dx < 0 ? 1 : 2 : dy < 0 ? 3 : 0;
-  rt.travel = { from: { x: rt.px, y: rt.py }, to, kind: link.kind, startedAt: nowMs };
-  rt.promptHint = null;
-  return true;
-}
-
-export function stepOverworldPhysics(params: {
-  rt: OverworldRuntimeState;
-  inputDx: number;
-  inputDy: number;
-  sprint?: boolean;
-  dtSec: number;
-  nowMs: number;
-  tmj: TiledTmjMap;
-  realm: RealmMapSpec;
-  profile: ExpeditionProfile;
-}): EncounterContact | undefined {
-  const { rt, inputDx, inputDy, dtSec, nowMs, tmj, realm, profile } = params;
-  if (rt.travel) {
-    const { from, to, kind, startedAt } = rt.travel;
-    const t = Math.min(1,(nowMs-startedAt)/CROSSING_STYLE[kind].duration);
-    rt.px = from.x+(to.x-from.x)*t;
-    rt.py = from.y+(to.y-from.y)*t;
-    rt.lift = Math.sin(Math.PI*t)*(kind==='rope' ? 42 : kind==='grip' ? 21 : 10);
-    rt.moving = true;
-    if (t >= 1) {
-      rt.travel = undefined;
-      rt.lift = 0;
-      rt.immunityUntilMs = nowMs + 550;
-      recoverOverworldPosition(rt, tmj, realm, profile, nowMs);
-    }
-    return;
-  }
-
-  if (recoverOverworldPosition(rt, tmj, realm, profile, nowMs)) return;
-  let dx = inputDx;
-  let dy = inputDy;
-  const mag = Math.hypot(dx, dy);
-  if (mag > 0.01) {
-    dx /= mag;
-    dy /= mag;
-    rt.moving = true;
-    if (Math.abs(dx) > Math.abs(dy)) {
-      rt.dir = dx < 0 ? 1 : 2;
-    } else {
-      rt.dir = dy < 0 ? 3 : 0;
-    }
-
-    const speedTilesPerSec = params.sprint ? 9.3 : 6.2;
-    const nx = rt.px + dx * speedTilesPerSec * dtSec;
-    const ny = rt.py + dy * speedTilesPerSec * dtSec;
-
-    if (isTileWalkable(tmj, Math.round(nx), Math.round(rt.py), realm, profile.clearedGatekeepers)) {
-      rt.px = nx;
-    }
-    if (isTileWalkable(tmj, Math.round(rt.px), Math.round(ny), realm, profile.clearedGatekeepers)) {
-      rt.py = ny;
-    }
-  } else {
-    rt.moving = false;
-  }
-
-  rt.promptHint = null;
-  const inReach = (point: Point, radius: number) => {
-    const dx = point.x - rt.px, dy = point.y - rt.py;
-    if (Math.hypot(dx, dy) > radius) return false;
-    return [.25,.5,.75,1].every((t) => isTileWalkable(tmj, Math.round(rt.px+dx*t), Math.round(rt.py+dy*t), realm, profile.clearedGatekeepers));
-  };
-  if (nowMs >= rt.immunityUntilMs) {
-    for (const id of realm.gatekeeperIds) {
-      const guard = EXPEDITION_GATEKEEPERS_BY_ID[id];
-      if (guard && isEncounterPresent(profile, id) && respawnProgress(rt, id, nowMs) >= 1 && inReach(getPatrolPosition(guard, nowMs), .94)) {
-        return { kind: 'gatekeeper', targetId: id };
-      }
-    }
-    for (const pack of wildPacksOf(realm)) {
-      if (isEncounterPresent(profile, pack.wildId) && respawnProgress(rt, pack.wildId, nowMs) >= 1 && inReach(getWildPosition(pack, nowMs, tmj), .77)) {
-        return { kind: 'wild', targetId: pack.wildId };
-      }
-    }
-  }
-  for (const link of mapCrossings(tmj)) {
-    if (!inReach(link.from, 1.15) && !inReach(link.to, 1.15)) continue;
-    rt.promptHint = { kind: link.kind, labelVi: CROSSING_STYLE[link.kind].label, targetId: link.id };
-    return;
-  }
-
-  // Check proximity interaction hints ([E] / Tap)
-  rt.promptHint = null;
-  for (const anc of realm.restAnchors) {
-    if (Math.hypot(rt.px - anc.x, rt.py - anc.y) <= 1.75) {
-      rt.promptHint = { kind: 'anchor', labelVi: `Nghỉ Ngơi · ${anc.nameVi}`, targetId: anc.anchorId };
-      return;
-    }
-  }
-  for (const ch of realm.chests) {
-    if (!profile.openedChests.includes(ch.chestId) && Math.hypot(rt.px - ch.x, rt.py - ch.y) <= 1.75) {
-      rt.promptHint = {
-        kind: 'chest',
-        labelVi: `Mở Rương · +${ch.astralSealReward} Ấn · +${ch.expCrystalReward} Tinh Thể`,
-        targetId: ch.chestId,
-      };
-      return;
-    }
-  }
-  if (Math.hypot(rt.px - realm.bossAltar.x, rt.py - realm.bossAltar.y) <= 2.1) {
-    const boss = EXPEDITION_BOSSES_BY_ID[realm.bossAltar.bossId];
-    const cleared = profile.clearedBosses.includes(realm.bossAltar.bossId);
-    rt.promptHint = {
-      kind: 'boss',
-      labelVi: `${cleared ? 'Tái Đấu' : 'Khiêu Chiến'} Đại Trùm · ${boss?.nameVi ?? realm.bossAltar.bossId}`,
-      targetId: realm.bossAltar.bossId,
-    };
-    return;
-  }
-  if (realm.exitPortal && Math.hypot(rt.px - realm.exitPortal.x, rt.py - realm.exitPortal.y) <= 2.0) {
-    const bossCleared = profile.clearedBosses.includes(realm.exitPortal.requiresBossId);
-    rt.promptHint = {
-      kind: 'exit_portal',
-      labelVi: bossCleared
-        ? 'Bước Qua Cổng Sang Vùng Kế Tiếp'
-        : 'Cổng Phong Ấn (Cần hạ Đại Trùm vùng này)',
-      targetId: realm.exitPortal.toMapId,
-    };
-    return;
-  }
-  if (realm.backPortal && Math.hypot(rt.px - realm.backPortal.x, rt.py - realm.backPortal.y) <= 1.8) {
-    rt.promptHint = {
-      kind: 'back_portal',
-      labelVi: 'Quay Về Vùng Trước',
-      targetId: realm.backPortal.toMapId,
-    };
-    return;
-  }
-}
-
-function drawCrossing(ctx: CanvasRenderingContext2D, link: Crossing, camX: number, camY: number) {
-  const start = { x: link.from.x*TILE-camX+16, y: link.from.y*TILE-camY+16 };
-  const end = { x: link.to.x*TILE-camX+16, y: link.to.y*TILE-camY+16 };
-  const { color, icon } = CROSSING_STYLE[link.kind];
-  const dx = end.x-start.x, dy = end.y-start.y;
-  const length = Math.hypot(dx,dy);
-  if (!length) return;
-  const nx = -dy/length, ny = dx/length;
-  const line = (a: Point, b: Point, width: number, tint: string) => {
-    ctx.lineWidth = width;
-    ctx.strokeStyle = tint;
-    ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke();
-  };
-  if (link.kind === 'ladder') {
-    for (const side of [-1,1]) {
-      const a = {x:start.x+nx*9*side,y:start.y+ny*9*side};
-      const b = {x:end.x+nx*9*side,y:end.y+ny*9*side};
-      line(a,b,7,'#2a1d1b'); line(a,b,3,color);
-    }
-    for (let distance = 10; distance < length-4; distance += 13) {
-      const x = start.x+dx*distance/length, y = start.y+dy*distance/length;
-      line({x:x-nx*8,y:y-ny*8},{x:x+nx*8,y:y+ny*8},3,'#c28955');
-    }
-  } else if (link.kind === 'rope') {
-    for (const pass of [{width:6,color:'#1d2722'},{width:2,color}]) {
-      ctx.lineWidth = pass.width; ctx.strokeStyle = pass.color;
-      ctx.beginPath(); ctx.moveTo(start.x,start.y-12);
-      ctx.quadraticCurveTo((start.x+end.x)/2,(start.y+end.y)/2+14,end.x,end.y-12);
-      ctx.stroke();
-    }
-    for (const p of [start,end]) {
-      ctx.fillStyle = '#342920'; ctx.fillRect(p.x-5,p.y-10,10,15);
-      ctx.fillStyle = color; ctx.fillRect(p.x-4,p.y-11,8,3);
-    }
-  } else {
-    for (const [i,p] of [start,end].entries()) {
-      const face = i===0 ? 1 : -1;
-      for (let j = -1; j <= 1; j += 1) {
-        const x = p.x+dx/length*face*10+nx*j*8, y = p.y+dy/length*face*10+ny*j*8;
-        ctx.fillStyle = '#142b39'; ctx.fillRect(x-4,y-4,9,8);
-        ctx.fillStyle = color; ctx.fillRect(x-3,y-3,7,3);
-      }
-    }
-  }
-  for (const p of [start,end]) {
-    ctx.fillStyle = '#17161e';
-    ctx.fillRect(p.x-8,p.y+1,16,16);
-    ctx.strokeStyle = color; ctx.lineWidth = 1; ctx.strokeRect(p.x-8,p.y+1,16,16);
-    ctx.fillStyle = color; ctx.font = 'bold 11px monospace'; ctx.textAlign = 'center';
-    ctx.fillText(icon,p.x,p.y+13);
-  }
-}
-
-const CHEST_FX_MS = 2200;
-
-function px(ctx: CanvasRenderingContext2D, color: string, x: number, y: number, w: number, h: number) {
-  ctx.fillStyle = color;
-  ctx.fillRect(Math.round(x), Math.round(y), w, h);
-}
-
-/** Rương pixel 32×32. `fxT` = ms từ lúc mở (Infinity nếu không có hiệu ứng). */
-function drawChest(ctx: CanvasRenderingContext2D, cx: number, cy: number, opened: boolean, fxT: number, nowMs: number) {
-  // rung nhẹ trước khi bật nắp
-  const shake = fxT < 260 ? Math.sin(fxT / 18) * 1.5 : 0;
-  const x = cx + shake;
-  px(ctx, '#0d0a12aa', cx + 3, cy + 25, 27, 4); // bóng
-  if (!opened) {
-    // hào quang mời gọi dưới chân rương
-    const pulse = .55 + .45 * Math.sin(nowMs / 380);
-    const glow = ctx.createRadialGradient(cx + 16, cy + 20, 2, cx + 16, cy + 20, 26);
-    glow.addColorStop(0, `rgba(255, 214, 110, ${.42 * pulse})`);
-    glow.addColorStop(1, 'rgba(255, 214, 110, 0)');
-    ctx.fillStyle = glow;
-    ctx.fillRect(cx - 12, cy - 8, 56, 56);
-  }
-  const wood = opened ? '#4b3f3a' : '#7a4a26';
-  const woodHi = opened ? '#5d514b' : '#a0652f';
-  const trim = opened ? '#7d7469' : '#e8b84a';
-  const trimHi = opened ? '#958c80' : '#fff0a8';
-  // thân rương
-  px(ctx, '#1c1210', x + 4, cy + 13, 24, 13);
-  px(ctx, wood, x + 5, cy + 14, 22, 11);
-  px(ctx, woodHi, x + 5, cy + 14, 22, 2);
-  px(ctx, trim, x + 5, cy + 18, 22, 2);
-  px(ctx, trim, x + 8, cy + 14, 2, 11);
-  px(ctx, trim, x + 22, cy + 14, 2, 11);
-  if (opened) {
-    // nắp lật ra sau + lòng rương trống
-    const pop = fxT < CHEST_FX_MS ? Math.max(0, Math.sin(Math.min(1, (fxT - 200) / 260) * Math.PI)) * 6 : 0;
-    px(ctx, '#1c1210', x + 4, cy + 3 - pop, 24, 8);
-    px(ctx, wood, x + 5, cy + 4 - pop, 22, 6);
-    px(ctx, trim, x + 5, cy + 8 - pop, 22, 2);
-    px(ctx, '#0b0709', x + 6, cy + 11, 20, 4); // lòng tối
-    if (fxT < CHEST_FX_MS && fxT > 200) {
-      const k = 1 - (fxT - 200) / (CHEST_FX_MS - 200);
-      px(ctx, `rgba(255, 226, 130, ${k})`, x + 6, cy + 11, 20, 4); // ánh vàng còn trong lòng rương
-    } else {
-      px(ctx, '#2a2024', x + 9, cy + 13, 3, 1); // bụi trống
-    }
-  } else {
-    // nắp đóng + khoá vàng lấp lánh
-    px(ctx, '#1c1210', x + 4, cy + 7, 24, 7);
-    px(ctx, wood, x + 5, cy + 8, 22, 5);
-    px(ctx, woodHi, x + 6, cy + 8, 20, 1);
-    px(ctx, trim, x + 8, cy + 8, 2, 6);
-    px(ctx, trim, x + 22, cy + 8, 2, 6);
-    px(ctx, trim, x + 14, cy + 11, 4, 5);
-    px(ctx, trimHi, x + 15, cy + 12, 2, 1);
-    const tw = Math.floor(nowMs / 140) % 14;
-    if (tw < 3) px(ctx, '#fffbe0', x + 9 + tw * 6, cy + 8 + (tw % 2) * 7, 1, 1);
-    // dấu ✦ vàng nhấp nhô báo "còn vật phẩm"
-    const bob = Math.round(Math.sin(nowMs / 260) * 2);
-    const my = cy - 9 + bob;
-    px(ctx, '#3b2508', x + 13, my - 1, 6, 8);
-    px(ctx, '#ffd257', x + 15, my - 2, 2, 10);
-    px(ctx, '#ffd257', x + 12, my + 2, 8, 2);
-    px(ctx, '#fff6c8', x + 15, my + 2, 2, 2);
-  }
-}
-
-/** Màn bùng nổ khi mở rương: cột sáng, tia quay, vòng sóng, xu văng, chữ phần thưởng. */
-function drawChestBurst(ctx: CanvasRenderingContext2D, ox: number, oy: number, t: number,
-  fx: { seal: number; crystal: number }) {
-  if (t < 200) return;
-  const u = (t - 200) / (CHEST_FX_MS - 200); // 0 → 1
-  const fade = u < .75 ? 1 : 1 - (u - .75) / .25;
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  // chớp trắng lúc nắp bật
-  if (u < .08) {
-    ctx.fillStyle = `rgba(255, 246, 210, ${.5 * (1 - u / .08)})`;
-    ctx.fillRect(ox - 120, oy - 140, 240, 220);
-  }
-  // cột sáng vàng phụt lên
-  const beamH = 150 * Math.min(1, u * 5);
-  const beamW = 18 * (1 - u * .6);
-  const beam = ctx.createLinearGradient(0, oy - beamH, 0, oy);
-  beam.addColorStop(0, 'rgba(255, 220, 120, 0)');
-  beam.addColorStop(.6, `rgba(255, 214, 100, ${.55 * fade})`);
-  beam.addColorStop(1, `rgba(255, 250, 220, ${.9 * fade})`);
-  ctx.fillStyle = beam;
-  ctx.fillRect(ox - beamW / 2, oy - beamH, beamW, beamH);
-  // tia sáng quay
-  ctx.save();
-  ctx.translate(ox, oy - 6);
-  ctx.rotate(u * 1.6);
-  for (let i = 0; i < 10; i++) {
-    ctx.rotate(Math.PI / 5);
-    const len = (46 + (i % 3) * 14) * Math.min(1, u * 4);
-    ctx.fillStyle = `rgba(255, 205, 90, ${.32 * fade})`;
-    ctx.beginPath();
-    ctx.moveTo(0, -2);
-    ctx.lineTo(len, -5);
-    ctx.lineTo(len, 5);
-    ctx.lineTo(0, 2);
-    ctx.fill();
-  }
-  ctx.restore();
-  // vòng sóng
-  const ring = 8 + u * 70;
-  ctx.strokeStyle = `rgba(255, 230, 150, ${.6 * (1 - u)})`;
-  ctx.lineWidth = 3 * (1 - u) + 1;
-  ctx.beginPath();
-  ctx.ellipse(ox, oy + 6, ring, ring * .45, 0, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.globalCompositeOperation = 'source-over';
-  // xu vàng + tinh thể văng theo đường parabol
-  const tt = (t - 200) / 1000;
-  for (let i = 0; i < 16; i++) {
-    const a = -Math.PI / 2 + (i - 7.5) * .16 + Math.sin(i * 12.9) * .08;
-    const sp = 95 + (i * 37) % 60;
-    const x = ox + Math.cos(a) * sp * tt * 1.3;
-    const y = oy - 8 + Math.sin(a) * sp * tt * 1.6 + 260 * tt * tt;
-    if (y > oy + 14) continue; // rơi xuống đất thì biến mất
-    const crystal = i % 4 === 0;
-    const spin = Math.floor(t / 70 + i) % 4;
-    const w = crystal ? 3 : spin === 1 || spin === 3 ? 2 : 4;
-    px(ctx, crystal ? '#7fe3ff' : '#c7861c', x - w / 2, y - 2, w, 4);
-    px(ctx, crystal ? '#e6fbff' : '#ffe27a', x - w / 2, y - 2, Math.max(1, w - 1), 2);
-  }
-  // lấp lánh
-  for (let i = 0; i < 12; i++) {
-    const k = ((t / 600) + i * .083) % 1;
-    const x = ox + Math.sin(i * 7.3) * (10 + i * 3);
-    const y = oy - 10 - k * 90;
-    if (Math.floor(t / 90 + i) % 3) px(ctx, `rgba(255, 252, 220, ${(1 - k) * fade})`, x, y, 2, 2);
-  }
-  // chữ phần thưởng bay lên
-  const rise = Math.min(1, u * 2.2);
-  const ty = oy - 58 - rise * 30;
-  ctx.globalAlpha = fade * Math.min(1, u * 6);
-  ctx.font = '700 15px ui-monospace, Consolas, monospace';
-  ctx.textAlign = 'center';
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = '#1b1006';
-  for (const [line, color, dy] of [[`+${fx.seal} Ấn Tinh Tú`, '#ffd66b', 0], [`+${fx.crystal} Tinh Thể EXP`, '#8fe8ff', 18]] as const) {
-    ctx.strokeText(line, ox, ty + dy);
-    ctx.fillStyle = color;
-    ctx.fillText(line, ox, ty + dy);
-  }
-  ctx.restore();
-}
-
-export function renderOverworldFrame(params: {
+interface FrameParams {
   ctx: CanvasRenderingContext2D;
   nowMs: number;
   tmj: TiledTmjMap;
@@ -712,258 +177,549 @@ export function renderOverworldFrame(params: {
   profile: ExpeditionProfile;
   rt: OverworldRuntimeState;
   leaderMovementPath?: string;
-}): void {
-  const { ctx, nowMs, tmj, realm, profile, rt } = params;
-  ctx.imageSmoothingEnabled = false;
+  /** trang phục của cả đội: heroId → đường dẫn sheet di chuyển (bỏ trống thì dùng trang phục gốc) */
+  partyMovementPaths?: Readonly<Record<string, string>>;
+  /** điểm nhiệm vụ cần chỉ trên bản đồ (bỏ trống = tự lấy từ nhiệm vụ đang theo dõi) */
+  questSpots?: readonly { x: number; y: number }[];
+}
 
-  const worldW = tmj.width * TILE;
-  const worldH = tmj.height * TILE;
-  const camX = Math.round(Math.max(0, Math.min(worldW - OVERWORLD_VIEW_W, rt.px * TILE - OVERWORLD_VIEW_W / 2)));
-  const camY = Math.round(Math.max(0, Math.min(worldH - OVERWORLD_VIEW_H, rt.py * TILE - OVERWORLD_VIEW_H / 2)));
+/** Vẽ một khung. Không bao giờ để lỗi lọt ra ngoài (xem `guard`). */
+export function renderOverworldFrame(params: FrameParams): void {
+  const startedAt = performance.now();
+  const profile = tidyProfile(params.profile);
+  if (!guard('khung hình', false, () => { paintFrame(profile === params.profile ? params : { ...params, profile }); return true; })) guard('bút vẽ', undefined, () => resetPen(params.ctx));
+  recordPerf(performance.now() - startedAt);
+  guard('kiểm thử', undefined, () => exposeForTests(params.rt, params.realm));
+}
+
+function runAll(ctx: CanvasRenderingContext2D, label: string, list: readonly (() => void)[]): void {
+  for (const draw of list) if (!guard(label, false, () => { draw(); return true; })) resetPen(ctx);
+}
+
+function paintFrame(params: FrameParams): void {
+  const { ctx, nowMs, tmj, realm, profile, rt } = params;
+  const part = (label: string, run: () => void) => runAll(ctx, label, [run]);
+  const sim = simOf(rt);
+  const areaId = areaIdOf(realm);
+  warmAreaFx();
+  warmMoments();
+  if (sim.mapId !== areaId) {
+    resetSim(sim, rt, realm, nowMs);
+    resetZoom(sim);
+    darkNow = 0;
+    void warmWorldFx(realm.theme).catch(() => undefined); // nạp trước hiệu ứng của khu, thiếu ảnh cũng không sao
+  } else if (!rt.travel && Math.hypot(rt.px - sim.lastX, rt.py - sim.lastY) > 1.6) resetSim(sim, rt, realm, nowMs, true);
+  const dt = clamp((nowMs - sim.lastRenderAt) / 1000, 0, 0.05);
+  sim.lastRenderAt = nowMs;
+  // khu con không có Trùm; bàn thờ trong dữ liệu của nó chỉ để đủ trường
+  const inZone = Boolean(realm.zoneId), dungeon = isDungeon(realm);
+  const bossAlive = !inZone && !profile.clearedBosses.includes(realm.bossAltar.bossId);
+  const altarPx = { x: realm.bossAltar.x * TILE + 16, y: realm.bossAltar.y * TILE };
+  const nearBoss = bossAlive && Math.hypot(rt.px - realm.bossAltar.x, rt.py - realm.bossAltar.y) < 9;
+  const zoom = cameraZoom(sim, rt, tmj, dt, { boss: nearBoss, hold: Boolean(rt.board), dungeon });
+  fitView(ctx.canvas, nowMs, zoom);
+  resetPen(ctx);
+  const viewW = ctx.canvas.width, viewH = ctx.canvas.height;
+  const theme = realm.theme;
+  const worldW = tmj.width * TILE, worldH = tmj.height * TILE;
+  const cam = stepCamera(sim, rt, dt, viewW, viewH, worldW, worldH, rt.board ? boardCenter(rt.board) : bossAlive ? altarPx : undefined, Boolean(rt.board),
+    rt.board ? 0 : horizonOf(tmj, rt.py));
+  const camX = cam.x, camY = cam.y;
+  const level = sceneTier(nowMs);
+  setGroundFxQuality(TIER_SCALE[level]);
+  // vùng tối: trời tối dần khi bước vào, quầng sáng quanh đội hẹp lại (có Đèn lồng thì đỡ hơn)
+  darkNow += (darkLevelAt(tmj, rt.px, rt.py, darkAtOfAreas()) - darkNow) * (reducedMotion() ? 1 : clamp(dt * 3, 0, 1));
+  if (darkNow < 0.003) darkNow = 0;
+  const sight = darkSight(darkNow, lanternLevel(profile));
+  const day = darkenDay(areaDaylight(realm), sight);
+  if (!reducedMotion()) sim.wind += windStep(theme, nowMs, dt);
+  // menu, hội thoại, chuyển cảnh: bước mô phỏng ngừng thì nhân vật đứng lại
+  const paused = nowMs - sim.lastStepAt > 160 && !rt.travel;
+  const onScreen = (x: number, y: number, pad = 90) => x > -pad && y > -pad && x < viewW + pad && y < viewH + pad;
 
   ctx.fillStyle = '#110f1d';
-  ctx.fillRect(0, 0, OVERWORLD_VIEW_W, OVERWORLD_VIEW_H);
+  ctx.fillRect(0, 0, viewW, viewH);
+  const weather: WeatherView = { ctx, theme, tmj, camX, camY, viewW, viewH, nowMs, wind: sim.wind, day, tier: level, zoom };
+  const outdoor = !dungeon;
+  // cảnh xa: chỉ lộ ra khi khung nhìn vượt mép bản đồ (bản đồ nhỏ, kéo ra xa, mép có chân trời, bàn câu đố sát mép)
+  if (outdoor) part('cảnh xa', () => drawBackdrop(weather, worldW, worldH));
 
-  const tileset = getCachedImage(`overworld/${realm.theme}-tileset.png`);
-  const candidateTerrain = getCachedImage(`maps/${realm.mapId}/terrain.png`);
-  const terrain = candidateTerrain?.naturalWidth === worldW && candidateTerrain?.naturalHeight === worldH ? candidateTerrain : undefined;
-  const animStrip = getCachedImage(`overworld/${realm.theme}-anim.png`);
-  const flagImg = getCachedImage(`structures/${realm.theme}/rest-anchor-flag.png`) ?? getCachedImage('structures/rest-anchor-flag/rest-anchor-flag.png');
-  const fire = getCachedImage('structures/rest-bonfire/rest-bonfire.png');
-  const gateImg = getCachedImage(`structures/${realm.theme}/realm-warp-gate.png`) ?? getCachedImage('structures/realm-warp-gate/realm-warp-gate.png');
-  const leaderHeroId = profile.activeParty[0] ?? 'gustave_blade';
-  const leaderSheet = getCachedImage(params.leaderMovementPath ?? `units/heroes/${leaderHeroId}-movement.png`);
+  const pieces = terrainPieces(realm, tmj, camX, camY, viewW, viewH);
+  // mảnh nào chưa tới thì chỗ đó vẽ tạm bằng ô gạch
+  const tileset = getCachedImage(`overworld/${theme}-tileset.png`);
+  const animStrip = getCachedImage(`overworld/${theme}-anim.png`);
+  const drawables: Drawable[] = [];
+  const overlays: (() => void)[] = [];
+  const lights: LightSource[] = [];
+  const beat4 = Math.floor(nowMs / 180) % 4;
+  const beat8 = Math.floor(nowMs / 135) % 8;
 
-  const animFrame8 = Math.floor(nowMs / 135) % 8;
-  const animFrame4 = Math.floor(nowMs / 180) % 4;
-  const animFrame6 = Math.floor(nowMs / 120) % 6;
-  const meadow = realm.theme === 'meadow';
-  const sceneBeat = Math.floor(nowMs / 135);
-  const drawables: Array<{ sortY: number; draw: () => void }> = [];
-  const seals: { x: number; y: number }[] = [];
-
-  // 1. Tile Layer
+  // 1. Nền
   const layer = tmj.layers[0];
-  const xStart = Math.max(0, Math.floor(camX / TILE));
-  const xEnd = Math.min(tmj.width - 1, Math.ceil((camX + OVERWORLD_VIEW_W) / TILE));
-  const yStart = Math.max(0, Math.floor(camY / TILE));
-  const yEnd = Math.min(tmj.height - 1, Math.ceil((camY + OVERWORLD_VIEW_H) / TILE));
-
-  if (terrain) ctx.drawImage(terrain, -camX, -camY);
-  for (let ty = yStart; ty <= yEnd; ty++) {
-    for (let tx = xStart; tx <= xEnd; tx++) {
-      let gid = layer.data[ty * tmj.width + tx] ?? 1;
-      const sx = tx * TILE - camX;
-      const sy = ty * TILE - camY;
-
-      // Unlocked barrier tiles render cleanly as open road (GID 3)
-      if (gid === 7 && isTileWalkable(tmj, tx, ty, realm, profile.clearedGatekeepers)) {
-        gid = 3;
+  const x0 = Math.max(0, Math.floor(camX / TILE)), x1 = Math.min(tmj.width - 1, Math.ceil((camX + viewW) / TILE));
+  const y0 = Math.max(0, Math.floor(camY / TILE)), y1 = Math.min(tmj.height - 1, Math.ceil((camY + viewH) / TILE));
+  const rustle = sim.hiddenByGrass && sim.gait !== 'idle' && !paused ? (sim.gait === 'run' ? 0.8 : 0.45) : 0;
+  for (const p of pieces) {
+    const sx = Math.max(p.ox, camX), sy = Math.max(p.oy, camY);
+    const w = Math.min(camX + viewW, p.ox + p.w) - sx, h = Math.min(camY + viewH, p.oy + p.h) - sy;
+    if (w <= 0 || h <= 0) continue;
+    ctx.drawImage(p.img, sx - p.ox, sy - p.oy, w, h, sx - camX, sy - camY, w, h);
+    const tx = p.ox / TILE, ty = p.oy / TILE;
+    part('cỏ lay', () => drawGrassSway({ ...weather, tmj: p.tmj, camX: camX - p.ox, camY: camY - p.oy }, p.img,
+      Math.max(0, x0 - tx), Math.min(p.tmj.width - 1, x1 - tx), Math.max(0, y0 - ty), Math.min(p.tmj.height - 1, y1 - ty),
+      rustle ? { x: rt.px - tx, y: rt.py - ty, power: rustle } : undefined));
+  }
+  const opened = openKeys(profile);
+  waterRuns.length = 0;
+  for (let ty = y0; ty <= y1; ty++) {
+    let run = -1;
+    for (let tx = x0; tx <= x1; tx++) {
+      const gid = layer.data[ty * tmj.width + tx] ?? 1;
+      const sx = tx * TILE - camX, sy = ty * TILE - camY;
+      if (!pieceAt(pieces, tx * TILE, ty * TILE)) {
+        const open = gid === 7 && isTileWalkable(tmj, tx, ty, realm, opened);
+        if (gid === 5 && animStrip) ctx.drawImage(animStrip, beat8 * TILE, 0, TILE, TILE, sx, sy, TILE, TILE);
+        else if (tileset) ctx.drawImage(tileset, clamp((open ? 3 : gid) - 1, 0, 7) * TILE, 0, TILE, TILE, sx, sy, TILE, TILE);
       }
-
-      if (terrain && gid === 5) {
-        // mặt nước lấp lánh trên ảnh địa hình tĩnh
-        const ph = (nowMs / 900 + tx * 0.37 + ty * 0.61) % 3;
-        if (ph < 0.5) {
-          ctx.fillStyle = `rgba(236, 248, 255, ${0.55 * Math.sin(ph / 0.5 * Math.PI)})`;
-          ctx.fillRect(sx + ((tx * 11 + ty * 5) % 22) + 4, sy + ((tx * 7 + ty * 13) % 20) + 6, 6, 2);
-        }
-      }
-      if (!terrain && gid === 5 && animStrip) {
-        ctx.drawImage(animStrip, animFrame8 * TILE, 0, TILE, TILE, sx, sy, TILE, TILE);
-      } else if (!terrain && tileset) {
-        const srcIdx = Math.max(0, Math.min(7, gid - 1));
-        ctx.drawImage(tileset, srcIdx * TILE, 0, TILE, TILE, sx, sy, TILE, TILE);
-      }
-
-      if (meadow && terrain && gid === 5) {
-        drawMeadowCurrent(ctx, sx, sy, tx, ty, sceneBeat,
-          layer.data[(ty - 1) * tmj.width + tx] === 5,
-          tx > 0 && layer.data[ty * tmj.width + tx - 1] === 5);
-      }
-
-      // Locked gate barrier glowing seal highlight
-      if (gid === 7) seals.push({ x: sx + 16, y: sy });
+      if (gid === 5) {
+        if (run < 0) run = tx;
+      } else if (run >= 0) { waterRuns.push(run, tx - 1, ty); run = -1; }
     }
+    if (run >= 0) waterRuns.push(run, x1, ty);
   }
+  // trời soi trên mặt nước nằm dưới gợn sáng
+  if (outdoor) part('trời soi', () => drawSkyReflection(weather, waterRuns, 'under'));
+  for (let i = 0; i + 2 < waterRuns.length; i += 3) {
+    const ty = waterRuns[i + 2];
+    for (let tx = waterRuns[i]; tx <= waterRuns[i + 1]; tx++) drawWaterTile(weather, tx * TILE - camX, ty * TILE - camY, tx, ty);
+  }
+  if (theme === 'meadow') {
+    part('cảnh đồng cỏ', () => drawMeadowScenery({ ctx, tmj, camX, camY, viewW, viewH, leaderX: rt.px, leaderY: rt.py, beat: Math.floor(nowMs / 135), drawables }));
+  }
+  part('thác', () => drawFalls(weather));
+  const fauna = { ctx, theme, tmj, camX, camY, viewW, viewH, nowMs, day, tier: level, reduced: reducedMotion() };
+  if (outdoor) part('cá nhảy, bóng chim', () => drawFauna(fauna, 'ground'));
+  part('công trình', () => drawMonuments(ctx, tmj, theme, camX, camY, viewW, viewH, nowMs, drawables, lights));
+  part('lối tắt', () => { for (const link of mapCrossings(tmj)) drawCrossing(ctx, link, camX, camY); });
+  part('bẫy', () => drawHazards(ctx, tmj, theme, camX, camY, viewW, viewH, nowMs));
+  part('hiệu ứng bản đồ', () => {
+    worldFx.watch(profile, realm, rt.px, rt.py);
+    watchMoments(profile, realm, rt);
+    const marked = [...questInfo(realm, profile, nowMs).marks.keys()];
+    const questFeet = npcsHere(profile, realm.mapId, nowMs).filter((n) => marked.includes(n.npcId)).flatMap((n) => realm.npcSlots?.filter((p) => p.slotId === n.slotId) ?? []);
+    loopMoments(profile, realm, rt, { camX, camY, viewW, viewH, nowMs, night: day.night && !dungeon, questFeet });
+  });
+  part('dấu chân', () => drawPrints(ctx, theme, camX, camY, viewW, viewH, nowMs));
 
-  if (meadow) drawMeadowScenery({ ctx, tmj, camX, camY, viewW: OVERWORLD_VIEW_W, viewH: OVERWORLD_VIEW_H,
-    leaderX: rt.px, leaderY: rt.py, beat: sceneBeat, drawables });
-  drawMonuments(ctx, tmj, realm.theme, camX, camY, nowMs, drawables);
-
-  if (seals.length) {
-    ctx.strokeStyle = 'rgba(222, 161, 106, 0.8)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    for (const { x, y } of seals) {
-      ctx.moveTo(x, y);
-      ctx.lineTo(x, y + TILE);
+  // 2. Rào Gác Cổng chưa mở
+  part('rào', () => {
+    for (const gkId of realm.gatekeeperIds) {
+      const gk = EXPEDITION_GATEKEEPERS_BY_ID[gkId];
+      if (!gk || profile.clearedGatekeepers.includes(gkId)) continue;
+      const tiles = gk.gateBarrierTiles;
+      // rào có thể gồm vài cụm rời (cổng chính và lối tắt): vẽ từng cụm theo chiều riêng
+      for (const group of barrierGroups(tiles)) drawBarrier(ctx, group, theme, camX, camY, viewW, viewH, nowMs, drawables);
+      for (const [bx, by] of tiles) lights.push({ x: bx * TILE + 16, y: by * TILE + 12, radius: 62, color: themeRgb(theme) });
     }
-    ctx.stroke();
-  }
-  for (const link of mapCrossings(tmj)) drawCrossing(ctx, link, camX, camY);
-
-  // 2. Treasure Chests — còn đồ: rương vàng phát sáng + dấu ✦ nhấp nhô; đã mở: nắp lật, lòng rương tối, xám đi.
-  for (const ch of realm.chests) {
-    const cx = ch.x * TILE - camX;
-    const cy = ch.y * TILE - camY;
-    if (cx < -96 || cy < -128 || cx > OVERWORLD_VIEW_W + 64 || cy > OVERWORLD_VIEW_H + 64) continue;
-    const fx = rt.chestFx?.chestId === ch.chestId ? rt.chestFx : undefined;
-    const fxT = fx ? nowMs - fx.startMs : Infinity;
-    const opened = profile.openedChests.includes(ch.chestId) || fxT < CHEST_FX_MS;
-    drawables.push({ sortY: ch.y + .05, draw: () => drawChest(ctx, cx, cy, opened, fxT, nowMs) });
-    if (fx && fxT < CHEST_FX_MS) drawables.push({ sortY: ch.y + 50, draw: () => drawChestBurst(ctx, cx + 16, cy + 18, fxT, fx) });
-  }
-
-  // 3. Rest shrines share the depth order of the party and tall scenery.
-  if (fire || flagImg) {
-    for (const anc of realm.restAnchors) {
-      const ax = anc.x * TILE - camX - 48;
-      const ay = anc.y * TILE - camY - 88;
-      if (ax > OVERWORLD_VIEW_W || ay > OVERWORLD_VIEW_H || ax < -158 || ay < -158) continue;
-      if (fire) {
-        const glow = ctx.createRadialGradient(ax + 64, ay + 91, 12, ax + 64, ay + 91, 83);
-        glow.addColorStop(0, '#ffb65f5a');
-        glow.addColorStop(.48, '#eb884a23');
-        glow.addColorStop(1, '#eb884a00');
-        ctx.fillStyle = glow;
-        ctx.fillRect(ax - 19, ay + 8, 166, 166);
-        drawables.push({ sortY: anc.y + .1, draw: () => ctx.drawImage(fire, animFrame8 * 128, 0, 128, 128, ax, ay, 128, 128) });
-      } else if (flagImg) {
-        drawables.push({ sortY: anc.y + .1, draw: () => ctx.drawImage(flagImg, animFrame4 * 128, 0, 128, 128, ax, ay, 128, 128) });
-      }
-    }
-  }
-
-  // 4. Boss Sanctuary Archway & Portals (4-frame animated archway)
-  if (gateImg) {
-    const bossCleared = profile.clearedBosses.includes(realm.bossAltar.bossId);
-    const bx = realm.bossAltar.x * TILE - camX - 48;
-    const by = realm.bossAltar.y * TILE - camY - 88;
-    ctx.drawImage(gateImg, (1 + (animFrame4 % 3)) * 128, 0, 128, 128, bx, by, 128, 128);
-
-    // Boss emblem crown
-    ctx.fillStyle = bossCleared ? '#34d399' : '#f43f5e';
-    ctx.font = 'bold 11px monospace';
-    ctx.textAlign = 'center';
-    ctx.fillText(bossCleared ? '★ ĐÃ CHINH PHỤC' : '⚔ ĐẠI TRÙM', bx + 64, by + 16);
-
-    if (realm.exitPortal) {
-      const ex = realm.exitPortal.x * TILE - camX - 48;
-      const ey = realm.exitPortal.y * TILE - camY - 88;
-      const openFrame = bossCleared ? 1 + (animFrame4 % 3) : 0;
-      ctx.drawImage(gateImg, openFrame * 128, 0, 128, 128, ex, ey, 128, 128);
-    }
-    if (realm.backPortal) {
-      const px = realm.backPortal.x * TILE - camX - 48;
-      const py = realm.backPortal.y * TILE - camY - 88;
-      ctx.drawImage(gateImg, 2 * 128, 0, 128, 128, px, py, 128, 128);
-    }
-  }
-
-  // 5. Y-Sorted Entities (Party Leader + Patrolling Gatekeepers)
-
-  for (const gkId of realm.gatekeeperIds) {
-    if (!isEncounterPresent(profile, gkId)) continue;
-    const gk = EXPEDITION_GATEKEEPERS_BY_ID[gkId];
-    if (!gk) continue;
-    const k = respawnProgress(rt, gkId, nowMs);
-    if (k <= 0) continue;
-    const pos = getPatrolPosition(gk, nowMs);
-    const gkImg = getCachedImage(`units/gatekeepers/${gk.archetype}-movement.png`);
-    drawables.push({
-      sortY: pos.y,
-      draw: () => {
-        const dx = Math.round(pos.x * TILE - camX - 16);
-        const dy = Math.round(pos.y * TILE - camY - 30);
-        ctx.fillStyle = '#12101899';
-        ctx.beginPath();
-        ctx.ellipse(dx + 32, dy + 54, 15, 5, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        if (gkImg) drawPopIn(ctx, k, dx + 32, dy + 56, () => ctx.drawImage(gkImg, animFrame6 * 64, pos.dir * 64, 64, 64, dx, dy, 64, 64));
-        if (meadow && terrain) drawMeadowGrassCover(ctx, terrain, tmj, pos.x, pos.y, camX, camY);
-        if (!meadow) drawGrassCover(ctx, tmj, pos.x, pos.y, dx + 32, dy + 56, nowMs);
-        drawRespawnGlow(ctx, dx + 32, dy + 34, k);
-      },
-    });
-  }
-
-  for (const w of wildPacksOf(realm)) {
-    if (!isEncounterPresent(profile, w.wildId)) continue;
-    const k = respawnProgress(rt, w.wildId, nowMs);
-    if (k <= 0) continue;
-    const pos = getWildPosition(w, nowMs, tmj);
-    const lead = getCachedImage(wildSheetOf(w.monsterIds[0]));
-    const second = w.monsterIds[1] ? getCachedImage(wildSheetOf(w.monsterIds[1])) : undefined;
-    drawables.push({
-      sortY: pos.y,
-      draw: () => {
-        const dx = Math.round(pos.x * TILE - camX - 16);
-        const dy = Math.round(pos.y * TILE - camY - 30);
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.32)';
-        ctx.beginPath();
-        ctx.ellipse(dx + 32, dy + 56, 18, 6, 0, 0, Math.PI * 2);
-        ctx.fill();
-        drawPopIn(ctx, k, dx + 32, dy + 56, () => {
-          if (second) ctx.drawImage(second, ((animFrame6 + 3) % 6) * 64, pos.dir * 64, 64, 64, dx + 14, dy - 6, 52, 52);
-          if (lead) ctx.drawImage(lead, animFrame6 * 64, pos.dir * 64, 64, 64, dx, dy, 64, 64);
-        });
-        if (meadow && terrain) drawMeadowGrassCover(ctx, terrain, tmj, pos.x, pos.y, camX, camY);
-        if (!meadow) drawGrassCover(ctx, tmj, pos.x, pos.y, dx + 32, dy + 56, nowMs);
-        drawRespawnGlow(ctx, dx + 32, dy + 34, k);
-      },
-    });
-  }
-
-  drawables.push({
-    sortY: rt.py,
-    draw: () => {
-      const px = Math.round(rt.px * TILE - camX - 16);
-      const py = Math.round(rt.py * TILE - camY - 32);
-      // Ground shadow
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
-      ctx.beginPath();
-      ctx.ellipse(px + 32, py + 58, 14, 6, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      if (leaderSheet) {
-        const row = (rt.moving ? 4 : 0) + rt.dir;
-        const blinkSkip = nowMs < rt.immunityUntilMs && Math.floor(nowMs / 90) % 2 === 0;
-        if (!blinkSkip) {
-          const size = leaderHeroId === 'jung_afterglow' ? 72 : 64;
-          const left = px + (64 - size) / 2;
-          const top = py + 58 - Math.round(58 * size / 64) - (rt.lift ?? 0);
-          ctx.drawImage(leaderSheet, animFrame6 * 64, row * 64, 64, 64, left, top, size, size);
-          if (meadow && terrain && (rt.lift ?? 0) < 5) drawMeadowGrassCover(ctx, terrain, tmj, rt.px, rt.py, camX, camY);
-        }
-        if (!rt.lift && !meadow) drawGrassCover(ctx, tmj, rt.px, rt.py, px + 32, py + 58, nowMs);
-      }
-    },
   });
 
-  drawables.sort((a, b) => a.sortY - b.sortY);
-  for (const item of drawables) item.draw();
-
-  // 6a. Cực Quang Bắc Cực: các dải màn sáng uốn lượn trôi trên bầu trời đêm (vẽ cộng sáng, rất nhẹ)
-  if (realm.theme === 'aurora') drawAuroraCurtains(ctx, nowMs, camX);
-
-  // 6. Living Biome Weather / Aurora Stardust Particles
-  const auroraColors = ['#5eead4', '#38bdf8', '#c084fc', '#f472b6', '#fde047'];
-  for (let i = 0; i < 26; i++) {
-    const wx = ((i * 97 + Math.floor(nowMs * 0.03 * (i % 2 === 0 ? 1 : -0.7))) % OVERWORLD_VIEW_W + OVERWORLD_VIEW_W) % OVERWORLD_VIEW_W;
-    const wy = ((i * 53 + Math.floor(nowMs * (realm.theme === 'volcano' || realm.theme === 'underwater' ? -0.035 : 0.035))) % OVERWORLD_VIEW_H + OVERWORLD_VIEW_H) % OVERWORLD_VIEW_H;
-    ctx.fillStyle =
-      realm.theme === 'aurora'
-        ? auroraColors[i % auroraColors.length]
-        : realm.theme === 'volcano'
-          ? '#fb923c'
-          : realm.theme === 'snow'
-            ? '#f8fafc'
-            : realm.theme === 'night'
-              ? '#e879f9'
-              : 'rgba(255, 255, 255, 0.55)';
-    ctx.fillRect(wx, wy, realm.theme === 'aurora' ? 3 : 2, realm.theme === 'aurora' ? 3 : 2);
+  // 3. Rương, điểm khai thác, bia ký
+  part('rương', () => drawChests(ctx, realm, profile, rt, camX, camY, viewW, viewH, nowMs, drawables));
+  part('điểm khai thác', () => drawNodes(ctx, realm, profile, rt, camX, camY, viewW, viewH, nowMs, drawables));
+  part('bia ký', () => drawLore(ctx, realm, rt, (id) => loreRead(profile, id), camX, camY, viewW, viewH, nowMs, drawables));
+  for (const ch of realm.chests) {
+    if (!ch.hidden && !profile.openedChests.includes(ch.chestId)) lights.push({ x: ch.x * TILE + 16, y: ch.y * TILE + 18, radius: 46, color: [255, 222, 150] });
+  }
+  for (const n of realm.resourceNodes ?? []) {
+    if (n.kind === 'crystal' || n.kind === 'relic') lights.push({ x: n.x * TILE + 16, y: n.y * TILE + 14, radius: 44, color: n.kind === 'relic' ? [255, 220, 140] : [160, 220, 255] });
   }
 
+  // 4. Lửa trại
+  part('lửa trại', () => {
+    const fire = getCachedImage('structures/rest-bonfire/rest-bonfire.png');
+    const flag = fire ? undefined : getCachedImage(`structures/${theme}/rest-anchor-flag.png`) ?? getCachedImage('structures/rest-anchor-flag/rest-anchor-flag.png');
+    for (const anc of realm.restAnchors) {
+      const ax = anc.x * TILE - camX - 48, ay = anc.y * TILE - camY - 88;
+      lights.push({ x: anc.x * TILE + 16, y: anc.y * TILE - 4, radius: 236, color: [255, 206, 138], flicker: 1, seed: hash(anc.x * 3 + anc.y) });
+      if (!onScreen(ax + 64, ay + 64, 180)) continue;
+      const art = fire ?? flag;
+      if (!art) continue;
+      drawables.push({ sortY: anc.y + .1, draw: () => {
+        ctx.drawImage(art, (fire ? beat8 : beat4) * 128, 0, 128, 128, ax, ay, 128, 128);
+      } });
+      const flick = reducedMotion() ? 0 : Math.sin(nowMs / 230 + anc.x) * 4;
+      overlays.push(() => {
+        drawGlow(ctx, ax + 64, ay + 82, 92 + flick, WARM, 0.16 + day.dark * 0.26);
+        // tàn lửa bay lên
+        for (let i = 0; i < (replaced('campfire') && isAnchorOpen(profile, anc.anchorId) ? 0 : 6); i++) {
+          const k = (nowMs / 1900 + i * 0.171 + anc.y * 0.1) % 1;
+          const x = ax + 64 + Math.sin(k * 5 + i * 2) * (6 + k * 14) + (hash(i + anc.x) - 0.5) * 34, y = ay + 74 - k * 74;
+          ctx.fillStyle = `rgba(255,${Math.round(220 - k * 110)},${Math.round(130 - k * 90)},${(1 - k).toFixed(2)})`;
+          ctx.fillRect(Math.round(x), Math.round(y), 2, 2);
+        }
+      });
+    }
+  });
+
+  // 5. Bàn thờ Trùm và cổng vùng
+  const gate = getCachedImage(`structures/${theme}/realm-warp-gate.png`) ?? getCachedImage('structures/realm-warp-gate/realm-warp-gate.png');
+  if (gate && !inZone) {
+    const arch = (x: number, y: number, frame: number, lit: boolean) => {
+      const gx = x * TILE - camX - 48, gy = y * TILE - camY - 88;
+      if (lit) lights.push({ x: x * TILE + 16, y: y * TILE - 24, radius: 128, color: themeRgb(theme), flicker: 0.5 });
+      if (!onScreen(gx + 64, gy + 64, 160)) return;
+      drawables.push({ sortY: y - 0.35, draw: () => {
+        ctx.drawImage(gate, frame * 128, 0, 128, 128, gx, gy, 128, 128);
+        if (lit) drawGlow(ctx, gx + 64, gy + 66, 44, themeRgb(theme), 0.16 + 0.08 * Math.sin(nowMs / 560));
+      } });
+    };
+    arch(realm.bossAltar.x, realm.bossAltar.y, 1 + (beat4 % 3), true);
+    if (realm.exitPortal) arch(realm.exitPortal.x, realm.exitPortal.y, bossAlive ? 0 : 1 + (beat4 % 3), !bossAlive);
+    if (realm.backPortal) arch(realm.backPortal.x, realm.backPortal.y, 2, true);
+  }
+  part('cổng khu', () => drawPortals(ctx, realm, profile, rt, camX, camY, viewW, viewH, nowMs, drawables, overlays, lights));
+  part('câu đố', () => drawPuzzles(ctx, realm, profile, rt, camX, camY, viewW, viewH, nowMs, drawables, overlays, lights));
+  part('đuốc', () => drawTorches(ctx, realm, camX, camY, viewW, viewH, nowMs, drawables));
+  part('Quán Quân', () => drawChampion(ctx, realm, profile, rt, camX, camY, viewW, viewH, nowMs, drawables, overlays, lights, (fx, fy) => drawStandIn(ctx, fx, fy, '#c8643c', nowMs, 0.3)));
+  if (!inZone) part('Trùm', () => drawBoss(params, camX, camY, viewW, viewH, drawables, overlays, bossAlive));
+
+  /** cỏ cao che chân đơn vị đang đứng trong đó */
+  const grassCover = (tileX: number, tileY: number) => {
+    const p = pieceAt(pieces, tileX * TILE + 16, tileY * TILE + 25);
+    if (p) drawMeadowGrassCover(ctx, p.img, p.tmj, tileX - p.ox / TILE, tileY - p.oy / TILE, camX - p.ox, camY - p.oy);
+  };
+
+  // 6. Gác Cổng
+  part('Gác Cổng', () => {
+    for (const gkId of realm.gatekeeperIds) {
+      const gk = EXPEDITION_GATEKEEPERS_BY_ID[gkId];
+      if (!gk || !isEncounterPresent(profile, gkId)) continue;
+      const k = respawnProgress(rt, gkId, nowMs);
+      if (k <= 0) continue;
+      const g = guardOf(sim, gkId);
+      const fx = Math.round(g.x * TILE) - camX + 16, fy = Math.round(g.y * TILE) - camY + 26;
+      lights.push({ x: fx + camX, y: fy + camY - 16, radius: 70, color: [255, 150, 120] });
+      if (!onScreen(fx, fy)) continue;
+      drawables.push({ sortY: g.y, draw: () => {
+        const path = `units/gatekeepers/${gk.archetype}-movement.png`;
+        const sheet = unitSheet(path);
+        drawShadow(ctx, fx, fy + 1, 36);
+        if (g.alertAt >= 0) threatRing(ctx, fx, fy, 20, nowMs);
+        if (sheet) drawPopIn(ctx, k, fx, fy, () => drawUnit(ctx, sheet, fx, fy, g.dir, g.moving && !paused ? 'walk' : 'idle', g.phase, nowMs, { seed: unitSeed(gkId) }));
+        else if (unitMissing(path)) drawStandIn(ctx, fx, fy, '#a8483c', nowMs, 0.3);
+        grassCover(g.x, g.y);
+        drawRespawnGlow(ctx, fx, fy - 22, k);
+      } });
+      overlays.push(() => {
+        if (g.alertAt >= 0) drawAlert(ctx, fx, fy - 8, nowMs - g.alertAt);
+        const near = Math.hypot(rt.px - g.x, rt.py - g.y);
+        if (near < 6) drawText(ctx, `${gk.nameVi}`, fx, fy - 66, '#ffb3a0', 10, clamp((6 - near) / 2, 0, 1));
+      });
+    }
+  });
+
+  // 7. Đàn quái dạo
+  part('đàn quái', () => {
+    for (const w of wildPacksOf(realm)) {
+      if (!isEncounterPresent(profile, w.wildId)) continue;
+      const k = respawnProgress(rt, w.wildId, nowMs);
+      if (k <= 0) continue;
+      const s = packOf(sim, w, nowMs);
+      const hx = s.x * TILE - camX + 16, hy = s.y * TILE - camY + 26;
+      if (!onScreen(hx, hy, 130)) continue;
+      const hop = s.mode === 'alert' ? Math.max(0, Math.sin(Math.min(1, (nowMs - s.since) / 260) * Math.PI)) * 9 : 0;
+      s.members.forEach((m, i) => {
+        const id = w.monsterIds[i];
+        const path = wildSheetOf(id);
+        const sheet = unitSheet(path);
+        const fx = Math.round(m.x * TILE) - camX + 16, fy = Math.round(m.y * TILE) - camY + 26;
+        const hunting = s.mode === 'chase' || s.mode === 'flee';
+        drawables.push({ sortY: m.y, draw: () => {
+          drawShadow(ctx, fx, fy + 1, 30);
+          if (sheet) {
+            drawPopIn(ctx, k, fx, fy, () => drawUnit(ctx, sheet, fx, fy, m.dir, m.moving && !paused ? (hunting ? 'run' : 'walk') : 'idle', m.phase, nowMs,
+              { seed: s.seed + i * 0.31, lift: i === 0 ? hop : hop * 0.6 }));
+          } else if (unitMissing(path)) drawStandIn(ctx, fx, fy, '#7a5a8c', nowMs, s.seed);
+          grassCover(m.x, m.y);
+          if (i === 0) drawRespawnGlow(ctx, fx, fy - 22, k);
+        } });
+      });
+      // đàn có thỏ vàng hay con đầu đàn mang tính chất: dấu nhỏ trên đầu, lại gần thì hiện tên
+      const badge = packBadgeOf(w);
+      if (badge) overlays.push(() => drawPackBadge(ctx, badge, hx, hy, Math.hypot(rt.px - s.x, rt.py - s.y), nowMs));
+      if (s.mark === '!') overlays.push(() => drawAlert(ctx, hx, hy, nowMs - s.markAt));
+      else if (s.mark) overlays.push(() => drawMark(ctx, '?', hx, hy - 62, nowMs - s.markAt));
+    }
+  });
+
+  const story = questInfo(realm, profile, nowMs);
+
+  // 8. Dân cư
+  part('dân cư', () => {
+    for (const npc of npcsHere(profile, realm.mapId, nowMs)) {
+      const slot = realm.npcSlots?.find((p) => p.slotId === npc.slotId);
+      if (!slot) continue;
+      const fx = slot.x * TILE - camX + 16, fy = slot.y * TILE - camY + 26;
+      if (!onScreen(fx, fy)) continue;
+      const near = Math.hypot(rt.px - slot.x, rt.py - slot.y);
+      const seed = unitSeed(npc.npcId);
+      const ghost = 'ghost' in npc && Boolean(npc.ghost); // linh hồn, tiếng nói: vẽ mờ và lơ lửng
+      // ở gần thì quay lại nhìn; bình thường thỉnh thoảng ngó sang hai bên
+      const glance = Math.floor(nowMs / 2600 + seed * 7) % 5;
+      const facing = slot.facing ?? 0;
+      const dir: Direction8 = near < 3 ? dirTo(slot, { x: rt.px, y: rt.py }, facing)
+        : (((facing + (glance === 1 ? 1 : glance === 3 ? 7 : 0)) % 8) as Direction8);
+      lights.push({ x: fx + camX, y: fy + camY - 18, radius: 58, color: [255, 224, 178] });
+      drawables.push({ sortY: slot.y, draw: () => {
+        drawShadow(ctx, fx, fy + 1, 26, ghost ? 0.35 : 1);
+        const sheet = unitSheet(npc.sheet);
+        if (ghost) {
+          drawGlow(ctx, fx, fy - 24, 40, parseColor(npc.color), 0.3 + 0.12 * Math.sin(nowMs / 700 + seed * 6));
+          ctx.globalAlpha = 0.62;
+        }
+        const float = ghost ? 4 + Math.sin(nowMs / 620 + seed * 6) * 2.5 : 0;
+        if (sheet) drawUnit(ctx, sheet, fx, fy, dir, 'idle', 0, nowMs, { seed, lift: float });
+        else if (unitMissing(npc.sheet)) drawStandIn(ctx, fx, fy - float, npc.color || '#c9a27a', nowMs, seed);
+        ctx.globalAlpha = 1;
+        grassCover(slot.x, slot.y);
+      } });
+      const mark = story.marks.get(npc.npcId);
+      overlays.push(() => {
+        if (mark) drawNpcMarker(ctx, mark, fx, fy - (near < 4.6 ? 88 : 66), nowMs);
+        const a = clamp((4.6 - near) / 1.4, 0, 1);
+        if (a <= 0) return;
+        drawText(ctx, npc.nameVi, fx, fy - 70, npc.color || '#fff1cf', 11, a);
+        if (npc.roleVi) drawText(ctx, npc.roleVi, fx, fy - 57, '#c9bfa8', 9, a);
+      });
+    }
+  });
+
+  // 9. Cả đội
+  const lookOf = (heroId: string) => params.partyMovementPaths?.[heroId] ?? `units/heroes/${heroId}-movement.png`;
+  const leaderId = profile.activeParty[0] ?? 'gustave_blade';
+  const drawHero = (heroId: string, path: string, x: number, y: number, dir: Direction8, gait: 'idle' | 'walk' | 'run', phase: number, lift: number, seed: number, alpha: number) => {
+    const sheet = unitSheet(path);
+    const fx = Math.round(x * TILE) - camX + 16, fy = Math.round(y * TILE) - camY + 26;
+    drawables.push({ sortY: y, draw: () => {
+      drawShadow(ctx, fx, fy + 1, 26, lift > 4 ? 0.6 : 1);
+      if (!sheet) {
+        if (unitMissing(path)) drawStandIn(ctx, fx, fy - lift, '#5f7fb0', nowMs, seed);
+        return;
+      }
+      // Jung vẽ nhỏ hơn ô trong sheet 4 hướng cũ
+      const size = heroId === 'jung_afterglow' && sheet.layout === 'hero4' ? 72 : sheet.cell;
+      if (alpha < 1) ctx.globalAlpha = alpha;
+      drawUnit(ctx, sheet, fx, fy, dir, gait, phase, nowMs, { size, seed, lift });
+      ctx.globalAlpha = 1;
+      if (lift < 5) grassCover(x, y);
+    } });
+  };
+  // vừa hết trận: nhịp mờ chậm báo đang được miễn va chạm (không nháy)
+  const shield = nowMs < rt.immunityUntilMs ? 0.84 + 0.12 * Math.sin(nowMs / 170) : 1;
+  sim.followers.forEach((f, i) => drawHero(f.heroId, lookOf(f.heroId), f.x, f.y, f.dir, paused ? 'idle' : f.gait, f.phase, f.lift, 0.23 + i * 0.37, shield));
+  faceHarvest(rt, realm, nowMs);
+  if (!rt.board) drawHero(leaderId, params.leaderMovementPath ?? lookOf(leaderId), rt.px, rt.py, rt.dir, paused || !rt.moving ? 'idle' : sim.gait, sim.phase, rt.lift ?? 0, 0, shield);
+
+  // 10. Tán cây, mái nhà che phía trước
+  part('tán cây', () => drawOccluders({ ctx, tmj, areaId, camX, camY, viewW, viewH, leaderX: rt.px, leaderY: rt.py, dt, drawables }));
+
+  drawables.sort((a, b) => a.sortY - b.sortY);
+  runAll(ctx, 'vật đứng', drawables.map((item) => item.draw));
+  part('bụi', () => drawPuffs(ctx, camX, camY, nowMs));
+
+  // 11. Không khí và ánh sáng
+  if (!dungeon) {
+    part('bóng mây', () => drawCloudShadows(weather));
+    part('thời tiết', () => drawWeatherUnder(weather));
+    part('chim, bướm', () => drawFauna(fauna, 'air'));
+    part('mây cao', () => drawHighClouds(weather));
+  }
+  for (const l of realm.lights ?? []) {
+    const color = parseColor(l.color);
+    const radius = l.radius;
+    if (!(radius > 0)) continue;
+    lights.push({ x: (l.x + 0.5) * TILE, y: (l.y + 0.5) * TILE, radius, color, flicker: 0.6, seed: hash(l.x * 7 + l.y) });
+    const sx = (l.x + 0.5) * TILE - camX, sy = (l.y + 0.5) * TILE - camY;
+    if (day.dark > 0.15 && onScreen(sx, sy, radius)) overlays.push(() => drawGlow(ctx, sx, sy, radius * 0.42, color, 0.34 * day.dark));
+  }
+  // chỉ lấy chỗ nước phát sáng gần khung nhìn (bản đồ lớn có hàng nghìn chỗ)
+  for (const p of glowingWaterNear(tmj, theme, camX, camY, camX + viewW, camY + viewH, 120)) {
+    lights.push({ x: p.x, y: p.y, radius: 92, color: theme === 'volcano' ? [255, 178, 96] : theme === 'night' ? [170, 140, 240] : [120, 214, 210] });
+  }
+  if (!paused || day.dark > 0.1) {
+    lights.push({ x: rt.px * TILE + 16, y: rt.py * TILE + 4, radius: (dungeon ? 224 : 172) * sight.radius, color: LANTERN, flicker: 0.4, seed: 0.5 });
+    for (const f of sim.followers) lights.push({ x: f.x * TILE + 16, y: f.y * TILE + 6, radius: 84 * sight.radius, color: LANTERN });
+  }
+  part('ánh sáng', () => drawLighting(ctx, day, lights, camX, camY, viewW, viewH, nowMs));
+  // sao và cực quang soi trên mặt nước: sau lớp sáng để ban đêm vẫn lấp lánh
+  if (outdoor) part('sao soi', () => drawSkyReflection(weather, waterRuns, 'over'));
+  if (!dungeon || theme === 'underwater') part('hạt sáng', () => drawWeatherOver(weather));
+  part('sương', () => {
+    const fog = fogOf(tmj, realm, profile);
+    updateFog(fog, rt.px, rt.py, nowMs);
+    drawWorldFog(ctx, fog, camX, camY, viewW, viewH);
+  });
+  runAll(ctx, 'lớp trên', overlays);
+  const board = rt.board;
+  if (board) {
+    part('bàn câu đố', () => drawFieldBoard(ctx, board, theme, camX, camY, viewW, viewH, nowMs, unitSheet(params.leaderMovementPath ?? lookOf(leaderId))));
+    return;
+  }
+
+  // 12. Mũi tên nhiệm vụ, tên vùng, màn mở
+  part('dấu nhiệm vụ', () => {
+    for (const q of params.questSpots ?? story.spots) {
+      // NPC đã có dấu trên đầu thì trong khung hình không vẽ chồng thêm mũi tên
+      const marked = realm.npcSlots?.some((s) => s.x === q.x && s.y === q.y && npcsHere(profile, realm.mapId, nowMs).some((n) => n.slotId === s.slotId && story.marks.has(n.npcId)));
+      drawQuestSpot(ctx, q.x * TILE + 16 - camX, q.y * TILE - camY, viewW, viewH, nowMs, marked);
+    }
+  });
+  part('màn mở', () => drawEntrance(ctx, realm, sim.enteredAt, sim.controlAt, viewW, viewH, nowMs));
+}
+
+function loreRead(profile: ExpeditionProfile, loreId: string): boolean {
+  const flags = profile.flags;
+  return Boolean(flags && (flags[`lore:${loreId}`] || flags[loreId] || flags[`lore_${loreId}`]));
+}
+
+/** Vừa khai thác: người dẫn đầu quay về phía điểm đó. */
+let lastHarvest = 0;
+function faceHarvest(rt: OverworldRuntimeState, realm: RealmMapSpec, nowMs: number): void {
+  const fx = rt.harvestFx;
+  if (!fx || fx.startMs === lastHarvest) return;
+  lastHarvest = fx.startMs;
+  const node = realm.resourceNodes?.find((n) => n.nodeId === fx.nodeId);
+  if (node && nowMs - fx.startMs < 400) rt.dir = dirTo({ x: rt.px, y: rt.py }, node, rt.dir);
+}
+
+/** Vòng đe doạ dưới chân Gác Cổng khi nó đã thấy người. */
+function threatRing(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, nowMs: number): void {
+  const a = 0.35 + 0.2 * Math.sin(nowMs / 340);
+  ctx.fillStyle = `rgba(255,92,72,${a.toFixed(2)})`;
+  for (let i = 0; i < 24; i++) {
+    const ang = (i / 24) * Math.PI * 2 + nowMs / 1600;
+    if (i % 3 === 2) continue;
+    ctx.fillRect(Math.round(x + Math.cos(ang) * r) - 1, Math.round(y + Math.sin(ang) * r * 0.42) - 1, 2, 2);
+  }
+}
+
+/** Người vẽ tạm khi sheet không tải được, để không ai bị vô hình. */
+function drawStandIn(ctx: CanvasRenderingContext2D, fx: number, fy: number, color: string, nowMs: number, seed: number): void {
+  const b = Math.sin(nowMs / 500 + seed * 6) > 0.2 ? 1 : 0;
+  const p = (c: string, x: number, y: number, w: number, h: number) => { ctx.fillStyle = c; ctx.fillRect(Math.round(fx + x), Math.round(fy + y), w, h); };
+  p('#1a1418', -8, -32 + b, 16, 33 - b); p(color, -7, -22 + b, 14, 20 - b); p('#00000030', 2, -22 + b, 5, 20 - b);
+  p('#1a1418', -7, -40 + b, 14, 18); p('#e9c39c', -5, -34 + b, 10, 9); p(color, -6, -39 + b, 12, 6); p('#241a1c', -3, -31 + b, 2, 2); p('#241a1c', 2, -31 + b, 2, 2);
+  p('#3a2a22', -6, -3, 5, 4); p('#3a2a22', 1, -3, 5, 4);
+}
+
+/** Trùm chưa hạ đứng ở bàn thờ, nhìn theo người chơi khi lại gần. */
+function drawBoss(params: { ctx: CanvasRenderingContext2D; nowMs: number; realm: RealmMapSpec; profile: ExpeditionProfile; rt: OverworldRuntimeState },
+  camX: number, camY: number, viewW: number, viewH: number, drawables: Drawable[], overlays: (() => void)[], alive: boolean): void {
+  const { ctx, nowMs, realm, profile, rt } = params;
+  const { bossId, x, y } = realm.bossAltar;
+  const fx = Math.round(x * TILE) - camX + 16, fy = Math.round(y * TILE) - camY + 26;
+  if (fx < -160 || fy < -60 || fx > viewW + 160 || fy > viewH + 200) return;
+  const near = Math.hypot(rt.px - x, rt.py - y);
+  const boss = EXPEDITION_BOSSES_BY_ID[bossId];
+  if (!alive) {
+    overlays.push(() => drawText(ctx, '★ Đã chinh phục', fx, fy - 100, '#8fe6b4', 10, clamp((9 - near) / 2, 0, 1)));
+    return;
+  }
+  const sealMissing = bossSealMissingVi(profile, realm.mapId);
+  const gatesLeft = realm.gatekeeperIds.some((id) => !profile.clearedGatekeepers.includes(id));
+  const locked = gatesLeft || Boolean(sealMissing);
+  const rgb = locked ? ([150, 150, 180] as const) : ([255, 84, 96] as const);
+  const dir = near < 8 ? dirTo({ x, y }, { x: rt.px, y: rt.py }, 0) : 0;
+  drawables.push({ sortY: y + 0.02, draw: () => {
+    drawShadow(ctx, fx, fy + 2, 62);
+    drawGlow(ctx, fx, fy - 30, 74, rgb, 0.18 + 0.1 * Math.sin(nowMs / 640));
+    const sheet = unitSheet(`units/bosses/${bossId}-movement.png`);
+    if (sheet) {
+      drawUnit(ctx, sheet, fx, fy, dir, 'idle', 0, nowMs, { seed: 0.4 });
+    } else {
+      // chưa có sheet đi lại: dùng tranh trận thu nhỏ đúng một nửa
+      const battle = lazyImage(`units/bosses/${bossId}-battle.png`);
+      if (!battle) return;
+      const cell = Math.round(battle.naturalWidth / 6), size = cell / 2;
+      const frame = Math.floor(nowMs / 190) % 6;
+      ctx.drawImage(battle, frame * cell, 0, cell, cell, Math.round(fx - size / 2), Math.round(fy + 12 - size), size, size);
+    }
+    for (let i = 0; i < 5; i++) {
+      const k = (nowMs / 2300 + i * 0.2) % 1;
+      ctx.fillStyle = `rgba(${rgb.join()},${((1 - k) * 0.8).toFixed(2)})`;
+      ctx.fillRect(Math.round(fx - 30 + hash(i * 3) * 60), Math.round(fy - k * 70), 2, 3);
+    }
+  } });
+  overlays.push(() => {
+    const a = clamp((10 - near) / 3, 0, 1);
+    if (a <= 0) return;
+    drawText(ctx, boss?.nameVi ?? bossId, fx, fy - 122, locked ? '#c8c4d6' : '#ffb0a8', 12, a);
+    if (locked) drawText(ctx, gatesLeft ? 'Còn Gác Cổng chưa hạ' : sealMissing ?? '', fx, fy - 108, '#a8a2b8', 9, a);
+  });
+}
+
+/** Dấu trên đầu NPC: ! = có việc để nhận, ✔ = trả việc được, … = có chuyện cần nói. */
+function drawNpcMarker(ctx: CanvasRenderingContext2D, mark: NpcMarker, cx: number, cy: number, nowMs: number): void {
+  const x = Math.round(cx), y = Math.round(cy + Math.sin(nowMs / 360) * 2);
+  const f = (color: string, dx: number, dy: number, w: number, h: number) => { ctx.fillStyle = color; ctx.fillRect(x + dx, y + dy, w, h); };
+  const dark = '#1b1206';
+  if (mark === 'talk') {
+    f(dark, -8, -7, 16, 12); f(dark, -3, 5, 5, 3); f('#f4ecd8', -7, -6, 14, 10); f('#f4ecd8', -2, 4, 3, 2);
+    for (const dx of [-5, -1, 3]) f('#4a3a2a', dx, -2, 2, 2);
+  } else if (mark === 'turnin') {
+    f(dark, -8, -8, 16, 15); f('#8ff0a0', -7, -7, 14, 13); f('#1d5a30', -5, -1, 2, 3); f('#1d5a30', -3, 1, 2, 3); f('#1d5a30', -1, -1, 2, 3); f('#1d5a30', 1, -3, 2, 3); f('#1d5a30', 3, -5, 2, 3);
+  } else {
+    f(dark, -5, -10, 10, 18); f('#ffe25e', -3, -8, 6, 8); f('#ffe25e', -2, 0, 4, 2); f('#ffe25e', -2, 4, 4, 3); f('#fff6c8', -3, -8, 2, 6);
+  }
+}
+
+function drawQuestSpot(ctx: CanvasRenderingContext2D, x: number, y: number, viewW: number, viewH: number, nowMs: number, marked = false): void {
+  const bob = Math.round(Math.sin(nowMs / 320) * 3);
+  if (x > 12 && y > 30 && x < viewW - 12 && y < viewH - 12) {
+    if (marked) return;
+    const px = Math.round(x), py = Math.round(y) - 52 + bob;
+    ctx.fillStyle = '#1b1206';
+    ctx.fillRect(px - 5, py - 13, 10, 20);
+    ctx.fillStyle = '#ffe25e';
+    ctx.fillRect(px - 3, py - 11, 6, 9); ctx.fillRect(px - 2, py - 2, 4, 2); ctx.fillRect(px - 2, py + 2, 4, 3);
+    return;
+  }
+  const cx = viewW / 2, cy = viewH / 2;
+  const a = Math.atan2(y - cy, x - cx);
+  const k = Math.min((viewW / 2 - 26) / Math.max(0.01, Math.abs(Math.cos(a))), (viewH / 2 - 26) / Math.max(0.01, Math.abs(Math.sin(a))));
+  const ex = Math.round(cx + Math.cos(a) * (k + bob)), ey = Math.round(cy + Math.sin(a) * (k + bob));
+  ctx.fillStyle = '#1b1206'; ctx.fillRect(ex - 7, ey - 7, 14, 14);
+  ctx.fillStyle = '#ffe25e'; ctx.fillRect(ex - 5, ey - 5, 10, 10);
+  ctx.fillStyle = '#1b1206'; ctx.fillRect(ex - 1, ey - 4, 2, 5); ctx.fillRect(ex - 1, ey + 2, 2, 2);
+}
+
+/** Vào vùng mới: màn mở kiểu ô vuông và tên vùng. */
+function drawEntrance(ctx: CanvasRenderingContext2D, realm: RealmMapSpec, enteredAt: number, controlAt: number, viewW: number, viewH: number, nowMs: number): void {
+  const t = (nowMs - enteredAt) / 780;
+  if (t >= 0 && t < 1 && !reducedMotion()) {
+    const full = Math.hypot(viewW, viewH) / 2;
+    const r = full * (1 - (1 - t) ** 2.2);
+    const cx = viewW / 2, cy = viewH / 2, step = 8;
+    ctx.fillStyle = '#0a0810';
+    for (let y = 0; y < viewH; y += step) {
+      const dy = y + step / 2 - cy;
+      const half = Math.abs(dy) >= r ? 0 : Math.sqrt(r * r - dy * dy);
+      const left = Math.floor((cx - half) / step) * step, right = Math.ceil((cx + half) / step) * step;
+      if (half <= 0) { ctx.fillRect(0, y, viewW, step); continue; }
+      if (left > 0) ctx.fillRect(0, y, left, step);
+      if (right < viewW) ctx.fillRect(right, y, viewW - right, step);
+    }
+  }
+  const age = controlAt > 0 ? nowMs - controlAt : -1;
+  if (age < 0 || age > 3600) return;
+  const a = age < 500 ? age / 500 : age > 2800 ? (3600 - age) / 800 : 1;
+  const y = Math.round(viewH * 0.24);
+  const title = pixelText(realm.nameVi, '#fff1cf', 22);
+  const half = Math.round(lerp(20, title.width / 2 + 26, ease(5, age / 1000)));
+  ctx.globalAlpha = a * 0.9;
+  ctx.fillStyle = '#e8c98a';
+  ctx.fillRect(Math.round(viewW / 2) - half, y + 17, half * 2, 1);
+  ctx.globalAlpha = 1;
+  drawText(ctx, realm.nameVi, viewW / 2, y, '#fff1cf', 22, a);
+  drawText(ctx, realm.subtitleVi, viewW / 2, y + 28, '#d7c6a0', 11, a * 0.95);
 }
