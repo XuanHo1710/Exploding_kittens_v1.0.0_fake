@@ -58,11 +58,33 @@ export const EXP_BALANCE = {
     max: 60,
     /** EXP cần để lên cấp kế tiếp = round(expBase * level ^ expExponent) */
     expBase: 110,
-    expExponent: 1.18,
+    expExponent: 1.05,
     /** Tinh Thể EXP: 1 tinh thể = expPerCrystal EXP khi bón trực tiếp cho anh hùng */
     expPerCrystal: 10,
     /** phần EXP trận đấu chia cho anh hùng dự bị (không ra trận) */
-    benchExpShare: 0.3,
+    benchExpShare: 0.5,
+    /**
+     * Đuổi cấp: anh hùng thấp hơn người cao nhất đội quá `catchUpFreeGap` cấp nhận thêm `catchUpPerLevel` EXP cho mỗi cấp thiếu,
+     * cộng tối đa `catchUpMax` lần. Nhờ vậy người mới triệu hồi (cấp 1) theo kịp đội sau vài trận, không phải cày lại từ đầu.
+     */
+    catchUpFreeGap: 2,
+    catchUpPerLevel: 0.3,
+    catchUpMax: 4,
+    /**
+     * Mức cấp hợp với từng vùng (vùng 1..7, tính theo vùng xa nhất đã mở). Người đã vượt mức này chỉ nhận `overLevelShare` EXP trận.
+     * Nhờ vậy người dọn sạch mọi khu không mạnh quá, người đi thẳng không phải cày. Hạ Trùm cuối thì bỏ hạn này.
+     */
+    realmLevels: [8, 12, 16, 20, 24, 28, 33] as readonly number[],
+    overLevelShare: 0.35,
+    /**
+     * EXP trao ngay khi xong việc của đường chính, để người không cày vẫn tới Trùm ở đúng mức (trao một lần, ghi cờ trong hồ sơ).
+     * Chỉ số theo vùng 1..7: mỗi chặng chính tuyến xong, mỗi Quán Quân hạ lần đầu, mỗi câu đố khu mới giải lần đầu.
+     */
+    questExp: {
+      stage: [10, 30, 45, 65, 80, 110, 140] as readonly number[],
+      champion: [60, 160, 280, 400, 520, 680, 860] as readonly number[],
+      puzzle: [12, 36, 60, 85, 110, 145, 190] as readonly number[],
+    },
   },
 
   // ------------------------------------------------------------ điểm chỉ số
@@ -117,13 +139,13 @@ export const EXP_BALANCE = {
     upgradeCost: [
       { expCrystal: 60, starlight: 0, seal: 0 },
       { expCrystal: 120, starlight: 0, seal: 0 },
-      { expCrystal: 200, starlight: 2, seal: 0 },
-      { expCrystal: 320, starlight: 4, seal: 0 },
-      { expCrystal: 480, starlight: 6, seal: 40 },
-      { expCrystal: 680, starlight: 9, seal: 60 },
-      { expCrystal: 920, starlight: 12, seal: 80 },
-      { expCrystal: 1200, starlight: 16, seal: 120 },
-      { expCrystal: 1600, starlight: 22, seal: 160 },
+      { expCrystal: 220, starlight: 1, seal: 0 },
+      { expCrystal: 400, starlight: 2, seal: 0 },
+      { expCrystal: 700, starlight: 3, seal: 0 },
+      { expCrystal: 1000, starlight: 5, seal: 40 },
+      { expCrystal: 1300, starlight: 8, seal: 80 },
+      { expCrystal: 1700, starlight: 12, seal: 120 },
+      { expCrystal: 2200, starlight: 18, seal: 160 },
     ] as readonly { expCrystal: number; starlight: number; seal: number }[],
   },
 
@@ -278,14 +300,6 @@ export const EXP_BALANCE = {
     heroResistTaken: 0.8,
   },
 
-  // ------------------------------------------------------------ Cộng Hưởng (stack riêng của anh hùng)
-  charge: {
-    defaultMax: 5,
-    /** mỗi tầng xả ra tăng sát thương / hồi máu / giáp của kỹ năng bộc phát */
-    perStackDamage: 0.1,
-    perStackSupport: 0.08,
-  },
-
   // ------------------------------------------------------------ Bùa Hộ Mệnh (nhặt được khi hạ quái)
   charms: {
     /** số ô bùa mở theo cấp anh hùng */
@@ -295,6 +309,9 @@ export const EXP_BALANCE = {
     perRank: 0.2,
     /** bùa trùng khi đã max bậc -> đổi Tinh Thể EXP */
     maxRankDupCrystal: 60,
+    /** rèn bùa: giá Tinh Thể để lên bậc kế (bậc 1→2, 2→3, 3→4, 4→5), nhân theo độ hiếm */
+    forgeCost: [250, 450, 750, 1150] as readonly number[],
+    forgeRarityMult: { common: 1, rare: 1.3, epic: 1.7, legendary: 2.2 } as Record<'common' | 'rare' | 'epic' | 'legendary', number>,
     /** tỉ lệ độ hiếm khi rớt bùa */
     rarityWeights: { common: 0.58, rare: 0.3, epic: 0.1, legendary: 0.02 } as Record<'common' | 'rare' | 'epic' | 'legendary', number>,
     /** mỗi trận thắng chắc chắn nhận ít nhất N bùa */
@@ -335,15 +352,15 @@ export const EXP_BALANCE = {
 
   // ------------------------------------------------------------ độ khó kẻ địch (nhân trên chỉ số trong catalog)
   enemy: {
-    /** Quái Gác Cổng — mô phỏng: chơi trung bình thắng ~95%, bấm bừa thắng ~60% (vùng I) */
+    /** Quái Gác Cổng. Hệ số riêng từng con ở tuning.ts; số đo ở specs/011-expedition-renewal/balance-report.md */
     gatekeeperHp: 2.8,
     gatekeeperAtk: 5.2,
     /** quái nhỏ (đàn dạo chơi + lính hộ vệ) — dễ, để farm EXP & Bùa */
     minionHp: 2.3,
     minionAtk: 5.4,
-    /** Đại Trùm — chơi trung bình (55% đỡ/né đúng) thắng ~80–100% ở cấp đề xuất, bấm bừa ~10–50% */
+    /** Đại Trùm. Hệ số riêng từng Trùm ở tuning.ts; số đo ở specs/011-expedition-renewal/balance-report.md */
     bossHp: 2.8,
-    bossAtk: 4.5,
+    bossAtk: 9,
     /** nhân phòng thủ mọi kẻ địch */
     def: 1,
   },
@@ -356,10 +373,11 @@ export const EXP_BALANCE = {
 
   // ------------------------------------------------------------ quái nhỏ dạo chơi (bị hạ thì biến mất tới lần nghỉ kế tiếp)
   wild: {
-    expPerEnemyBase: 26,
-    expPerEnemyPerRealm: 22,
+    /** hạ từ 26 khi số đàn quái tăng gấp bốn (50 → 203) */
+    expPerEnemyBase: 22,
+    expPerEnemyPerRealm: 20,
     sealRange: [4, 14] as [number, number],
-    crystalPerEnemy: 6,
+    crystalPerEnemy: 3,
     /** hệ số chỉ số quái nhỏ so với Gác Cổng cùng vùng */
     statScale: 0.42,
   },

@@ -5,6 +5,9 @@
 
 import type { CharmGain } from './charms';
 import type { LevelUpReport } from './progression';
+import type { CustomDifficulty, DifficultyLevel } from './tuning';
+import type { EnemyAttackAnim } from './monster-moves';
+import type { MonsterTraitId } from './monster-traits';
 
 export const ASTRAL_EXPEDITION_STATIC_ROOT = '/database-astral-expedition';
 
@@ -31,6 +34,76 @@ export const EXP_EVT_EQUIP_CHARM = 'exp:equip_charm';
 export const EXP_EVT_TREE_UNLOCK = 'exp:tree_unlock';
 export const EXP_EVT_TREE_RESET = 'exp:tree_reset';
 export const EXP_EVT_STORY_SEEN = 'exp:story_seen';
+/** Sinh tồn: { action, ... } — xem survival.ts */
+export const EXP_EVT_SURVIVAL = 'exp:survival';
+/** Nhiệm vụ / dân cư: { action, ... } — xem quests.ts */
+export const EXP_EVT_QUEST = 'exp:quest';
+
+/** 8 hướng nhìn, theo chiều kim đồng hồ bắt đầu từ XUỐNG. Cũng là thứ tự hàng trong `<id>-movement8.png`. */
+export const DIRECTIONS_8 = ['down', 'down_left', 'left', 'up_left', 'up', 'up_right', 'right', 'down_right'] as const;
+export type Direction8 = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
+
+/** Vector di chuyển → hướng 8. Trả về `fallback` khi đứng yên. */
+export function direction8Of(dx: number, dy: number, fallback: Direction8 = 0): Direction8 {
+  if (Math.hypot(dx, dy) < 0.01) return fallback;
+  // atan2 với gốc ở XUỐNG, tăng theo chiều kim đồng hồ trên màn hình (xuống → trái → lên → phải)
+  const turn = Math.atan2(-dx, dy) / (Math.PI / 4);
+  return (((Math.round(turn) % 8) + 8) % 8) as Direction8;
+}
+
+/** Hướng 8 → hàng trong sheet 4 hướng cũ (0 xuống, 1 trái, 2 phải, 3 lên). */
+export function direction4Row(dir: Direction8): 0 | 1 | 2 | 3 {
+  return ([0, 1, 1, 1, 3, 2, 2, 2] as const)[dir];
+}
+
+export interface GatekeeperSpot {
+  x: number;
+  y: number;
+  patrol: readonly (readonly [number, number])[];
+  barrier: readonly (readonly [number, number])[];
+}
+
+/** Điểm khai thác trên bản đồ (sinh tồn). */
+export interface ResourceNodeSpec {
+  nodeId: string;
+  /** khoá trong RESOURCE_KINDS (survival.ts): gỗ, đá, quặng, cây thuốc, nấm, cá, nước… */
+  kind: string;
+  x: number;
+  y: number;
+  /** Gác Cổng phải hạ trước khi tới được điểm này. Bỏ trống = không cần. */
+  requiresGatekeepers?: readonly string[];
+  /** Câu đố của khu con phải giải trước mới tới được chỗ này. */
+  requiresPuzzles?: readonly string[];
+}
+
+/** Chỗ đứng của dân cư / lữ khách. NPC nào đứng ở đâu do npcs.ts quyết định. */
+export interface NpcSlotSpec {
+  slotId: string;
+  x: number;
+  y: number;
+  facing: Direction8;
+  /** Câu đố của khu con phải giải trước mới tới được chỗ này. */
+  requiresPuzzles?: readonly string[];
+}
+
+/** Bia ký, nhật ký rơi, điểm ngắm cảnh: đọc được, không chiến đấu. */
+export interface LoreSpotSpec {
+  loreId: string;
+  x: number;
+  y: number;
+  /** Câu đố của khu con phải giải trước mới tới được chỗ này. */
+  requiresPuzzles?: readonly string[];
+}
+
+/** Nguồn sáng tĩnh để vẽ ánh sáng ban đêm. */
+export interface RealmLightSpec {
+  x: number;
+  y: number;
+  color: string;
+  radius: number;
+  /** chỉ toả sáng, không vẽ giá đuốc (đồ vật phát sáng đã có trong ảnh nền) */
+  bare?: boolean;
+}
 
 export type EncounterKind = 'gatekeeper' | 'boss' | 'wild';
 export type EnemyAiStyle = 'brute' | 'skirmisher' | 'caster' | 'guardian' | 'beast' | 'swarm';
@@ -210,6 +283,10 @@ export interface RestAnchorSpec {
   nameVi: string;
   x: number;
   y: number;
+  /** Gác Cổng phải hạ trước khi nghỉ được ở đây. Bỏ trống = luật cũ: mọi Gác Cổng có x nhỏ hơn trạm. */
+  requiresGatekeepers?: readonly string[];
+  /** Câu đố của khu con phải giải trước mới tới được chỗ này. */
+  requiresPuzzles?: readonly string[];
 }
 
 export interface RealmChestSpec {
@@ -218,6 +295,12 @@ export interface RealmChestSpec {
   y: number;
   astralSealReward: number;
   expCrystalReward: number;
+  /** Gác Cổng phải hạ trước khi mở được rương. Bỏ trống = luật cũ theo toạ độ x. */
+  requiresGatekeepers?: readonly string[];
+  /** rương ẩn: không hiện trên bản đồ nhỏ */
+  hidden?: boolean;
+  /** Câu đố của khu con phải giải trước mới tới được chỗ này. */
+  requiresPuzzles?: readonly string[];
 }
 
 export interface EnemyUnitTemplate {
@@ -241,6 +324,8 @@ export interface EnemyUnitTemplate {
   aiStyle?: EnemyAiStyle;
   isMinion?: boolean;
   resists?: readonly ElementType[];
+  /** tính chất quái (đợt 014, monster-traits.ts) */
+  traits?: readonly MonsterTraitId[];
 }
 
 /** Đòn của quái / trùm (mở rộng từ BossMovePattern với AI, hiệu ứng, tụ lực). */
@@ -267,13 +352,19 @@ export interface EnemyMovePattern {
   when?: 'always' | 'hp_low' | 'ally_low' | 'has_allies' | 'no_buff';
   aim?: 'random' | 'lowest_hp' | 'highest_atk';
   /** kiểu ra đòn 3D phía client (lunge / combo / leap / feint / spin / dash / projectile / barrage / slam) */
-  anim?: 'lunge' | 'combo' | 'leap' | 'feint' | 'spin' | 'dash' | 'projectile' | 'barrage' | 'slam';
+  anim?: EnemyAttackAnim;
   /**
    * Tuyệt Kỹ: từ nhịp thứ `specialFrom` trở đi là đòn đặc biệt — Đỡ / Né vô dụng, CHỈ phím W (counter) mới phản được.
    * Trúng đòn Tuyệt Kỹ nhận sát thương × `specialPower`.
    */
   specialFrom?: number;
   specialPower?: number;
+  /** nhắm đúng đơn vị này nếu còn sống (bị Thách Đấu, Án Tử…); Khiêu Khích vẫn kéo được đòn về */
+  aimUid?: string;
+  /** không đánh trúng đơn vị này (đang bị nuốt…) */
+  skipUid?: string;
+  /** chiêu chung của bầy: các con cùng lao vào (con ra mặt là người ra đòn) */
+  mateUids?: readonly string[];
 }
 
 export interface EnemyIntent {
@@ -309,10 +400,15 @@ export interface BossMovePattern {
   apDrain?: number;
   isDelayedFeint?: boolean;
   beamStyle: 'slash' | 'ray' | 'meteor' | 'wave';
+  aim?: EnemyMovePattern['aim'];
+  anim?: EnemyMovePattern['anim'];
+  applies?: EnemyMovePattern['applies'];
+  specialFrom?: number;
+  specialPower?: number;
 }
 
 export interface BossPhaseSpec {
-  phaseIndex: 1 | 2 | 3;
+  phaseIndex: 1 | 2 | 3 | 4;
   hpThresholdRatio: number; // 1.0, 0.65, 0.30
   phaseTitleVi: string;
   auraHex: string;
@@ -321,6 +417,8 @@ export interface BossPhaseSpec {
   breakShieldActive?: boolean;
   shiftElement?: ElementType;
   moves: readonly BossMovePattern[];
+  /** đòn không gây sát thương của pha này (gieo mầm, lặn, gồng…), do boss-mechanics gọi */
+  support?: readonly EnemyMovePattern[];
 }
 
 export interface BossDefinition {
@@ -346,6 +444,8 @@ export interface BossDefinition {
 
 export interface RealmMapSpec {
   mapId: RealmMapId;
+  /** có khi đây là khu con (zone) của vùng; ảnh và tmj nằm ở maps/<zoneId>/ */
+  zoneId?: string;
   order: number;
   nameVi: string;
   subtitleVi: string;
@@ -360,6 +460,10 @@ export interface RealmMapSpec {
   restAnchors: readonly RestAnchorSpec[];
   chests: readonly RealmChestSpec[];
   gatekeeperIds: readonly string[];
+  npcSlots?: readonly NpcSlotSpec[];
+  resourceNodes?: readonly ResourceNodeSpec[];
+  loreSpots?: readonly LoreSpotSpec[];
+  lights?: readonly RealmLightSpec[];
 }
 
 export interface PityLedger {
@@ -410,6 +514,12 @@ export interface ExpeditionProfile {
   playerId: string;
   version: number;
   currentMapId: RealmMapId;
+  /** đang ở khu con nào (trống = vùng gốc) */
+  currentZoneId?: string;
+  /** câu đố đã giải, Quán Quân đã hạ, cổng khu đã mở */
+  solvedPuzzles?: string[];
+  clearedChampions?: string[];
+  visitedZones?: string[];
   pos: { x: number; y: number };
   lastRestAnchorId: string;
   unlockedMaps: RealmMapId[];
@@ -420,6 +530,8 @@ export interface ExpeditionProfile {
   reserveParty?: string[];
   supplies?: Partial<Record<BattleSupply, number>>;
   difficulty?: ExpeditionDifficulty;
+  /** năm con số của mức Tự chỉnh (tuning.ts kiểm tra) */
+  customDifficulty?: CustomDifficulty;
   heroes: Record<string, HeroInstance>;
   astralSeal: number;
   starlightToken: number;
@@ -448,13 +560,53 @@ export interface ExpeditionProfile {
   lastRest?: { at: number; anchorId: string; respawned: number };
   /** cảnh cốt truyện đã xem */
   storySeen?: string[];
+  /** trạng thái sinh tồn (survival.ts) */
+  survival?: SurvivalState;
+  /** nhiệm vụ (quests.ts): questId -> tiến độ */
+  quests?: Record<string, QuestProgress>;
+  /** lựa chọn cốt truyện / hội thoại đã chốt: khoá -> giá trị */
+  flags?: Record<string, string | number | boolean>;
   wildWins?: number;
   lastBattleReceipt?: BattleReceipt;
+  /** Sổ Quái Vật (đợt 014): monsterId -> số con đã gặp / đã hạ. Chỉ máy chủ ghi, lúc quyết toán trận. */
+  bestiary?: Record<string, { seen: number; defeated: number }>;
   updatedAt: number;
 }
 
+export interface QuestProgress {
+  status: 'active' | 'ready' | 'done';
+  stage: number;
+  counts: Record<string, number>;
+  startedAt: number;
+  doneAt?: number;
+}
+
+/** Trạng thái sinh tồn. Mọi mốc thời gian là giờ máy chủ (ms). Thiếu trường này = người chơi mới, không có phạt nào. */
+export interface SurvivalState {
+  /** no 0..100, ấm 0..100, sức 0..100 tại thời điểm `updatedAt` (giảm dần theo thời gian chơi, xem survival.ts) */
+  satiety: number;
+  warmth: number;
+  stamina: number;
+  updatedAt: number;
+  /** tài nguyên sinh tồn: resourceId -> số lượng */
+  resources: Record<string, number>;
+  /** món ăn / đồ chế tạo: itemId -> số lượng */
+  goods: Record<string, number>;
+  /** nodeId -> thời điểm khai thác gần nhất */
+  harvested: Record<string, number>;
+  /** hiệu ứng món ăn đang có */
+  meal?: { mealId: string; battlesLeft: number };
+  /** công trình trại: buildingId -> cấp */
+  camp: Record<string, number>;
+  recipes?: string[];
+  /** buildingId -> mốc giờ máy chủ của lần thu gần nhất (vườn, giá sấy) */
+  produced?: Record<string, number>;
+  /** mã thao tác gần đây, để bỏ qua yêu cầu gửi lặp */
+  ops?: string[];
+}
+
 export type BattleSupply = 'tonic' | 'spark' | 'revive';
-export type ExpeditionDifficulty = 'story' | 'standard' | 'hard';
+export type ExpeditionDifficulty = DifficultyLevel;
 export const BATTLE_SUPPLIES: Record<BattleSupply, { nameVi: string; descriptionVi: string }> = {
   tonic: { nameVi: 'Potion', descriptionVi: 'Hồi 40% HP cho một đồng đội.' },
   spark: { nameVi: 'AP Crystal', descriptionVi: 'Cộng 3 AP.' },
@@ -473,6 +625,8 @@ export interface BattleReceipt {
   levelUps: LevelUpReport[];
   /** nguyên liệu cường hoá nhận được */
   materials?: Record<string, number>;
+  /** nhiệm vụ nhích sau trận */
+  questUpdates?: { questId: string; textVi: string; status: string }[];
 }
 
 export type TimedHitGrade = 'perfect' | 'good' | 'miss';
@@ -519,7 +673,7 @@ export interface CombatantRuntime {
   spdBuffTurns: number;
   vulnDebuffTurns: number;
   actionValue: number; // CTB gauge
-  phaseIndex: 1 | 2 | 3;
+  phaseIndex: 1 | 2 | 3 | 4;
   breakShieldActive: boolean;
   alive: boolean;
   // ---- mở rộng chiến đấu
@@ -552,17 +706,38 @@ export interface CombatantRuntime {
   aiCharging?: string;
   /** đòn đặc trưng (Gác Cổng) */
   signatureMove?: { nameVi: string; hitBeatsMs: readonly number[]; powerMult: number };
+  /** trạng thái cơ chế riêng của anh hùng (hero-kits.ts). Chỉ chứa dữ liệu JSON thuần. */
+  kit?: Record<string, MechValue>;
+  /** trạng thái cơ chế riêng của địch (boss-mechanics.ts). Chỉ chứa dữ liệu JSON thuần. */
+  mech?: Record<string, MechValue>;
+  /** đơn vị được triệu hồi giữa trận: không tính vào điều kiện thắng */
+  isSummon?: boolean;
+  summonerUid?: string;
+  /** không thể chọn làm mục tiêu (lặn, tàng hình…) */
+  untargetable?: boolean;
+  /** hệ số chỉnh cân bằng (tuning.ts) */
+  dmgTune?: number;
+  /** vừa bị Phá Thế và chưa ăn Loạn Đả: được Loạn Đả một lần */
+  assaultOpen?: boolean;
+  /** tính chất quái (đợt 014, monster-traits.ts). Client đọc để vẽ huy hiệu. Con được gọi ra / tách ra không có. */
+  traits?: readonly MonsterTraitId[];
 }
+
+export type MechValue = number | string | boolean | readonly number[] | readonly string[] | null;
 
 export interface TurnActionRecord {
   stepIndex: number;
   actorUid: string;
-  kind: 'player_skill' | 'player_item' | 'enemy_turn';
+  kind: 'player_skill' | 'player_item' | 'enemy_turn' | 'assault';
   itemId?: BattleSupply;
   skillId?: string;
   targetUid?: string;
   timedHitGrades?: TimedHitGrade[];
   defenseGrades?: Record<string, DefenseGrade[]>; // heroUid -> per-beat defense result
+  /** lựa chọn kèm chiêu (màu cọ, thế kiếm, nốt nhạc…), do HeroKit.choices định nghĩa và kiểm tra */
+  choice?: string;
+  /** Loạn Đả: điểm 0..100 (kind 'assault'), máy chủ kẹp lại */
+  score?: number;
 }
 
 export interface BattleSessionState {
@@ -582,6 +757,14 @@ export interface BattleSessionState {
   createdAt: number;
   /** ý đồ của quái đang tới lượt (chọn tất định trước khi người chơi phòng thủ) */
   enemyIntent?: EnemyIntent | null;
+  /** trạng thái chung của cơ chế trận (mực nước, đồng hồ cát, nhiệt lò…). JSON thuần. */
+  arena?: Record<string, MechValue>;
+  /** số đơn vị đã triệu hồi, để đặt uid không trùng */
+  summonSeq?: number;
+  /** mức độ khó chốt lúc vào trận (thiếu = standard) */
+  difficulty?: ExpeditionDifficulty;
+  /** năm con số chép từ hồ sơ khi difficulty = 'custom' */
+  customDifficulty?: CustomDifficulty;
 }
 
 export interface SummonResultItem {

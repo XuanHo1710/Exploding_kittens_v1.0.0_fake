@@ -108,7 +108,7 @@ export const EXPEDITION_CHARMS: readonly CharmDef[] = [
   C('ch_first_strike', 'First Strike Charm', 'rare', 2, 'Hành động sớm hơn ở lượt đầu (thanh lượt -40%).', { spd: 3 }, { kind: 'first_strike', value: 0.4, scales: true }),
   C('ch_ward', 'Barrier Charm', 'common', 1, 'Vào trận có giáp = 12% HP tối đa.', undefined, { kind: 'start_shield', value: 0.12, scales: true }),
   C('ch_sprout', 'Sprout Charm', 'common', 1, 'Vào trận với Tái Sinh 2 lượt.', undefined, { kind: 'start_regen', value: 2, scales: false }),
-  C('ch_resonance', 'Resonance Charm', 'rare', 2, 'Vào trận với +2 Cộng Hưởng.', undefined, { kind: 'start_charge', value: 2, scales: false }),
+  C('ch_resonance', 'Resonance Charm', 'rare', 2, 'Vào trận với +2 nguồn lực riêng.', undefined, { kind: 'start_charge', value: 2, scales: false }),
   // ---- phòng thủ chủ động
   C('ch_parry_ap', 'Ringing Steel Charm', 'rare', 1, 'Mỗi nhịp Đỡ thành công nhận thêm +1 AP (tối đa 1 lần/lượt địch).', undefined, { kind: 'parry_ap', value: 1, scales: false }),
   C('ch_riposte', 'Riposte Charm', 'epic', 3, 'Sát thương Phản Kích +35%.', undefined, { kind: 'counter_power', value: 0.35, scales: true }),
@@ -141,7 +141,7 @@ export const EXPEDITION_CHARMS: readonly CharmDef[] = [
   C('ch_imbue_verdant', 'Wood Core Charm', 'rare', 4, 'Đòn thường mang hệ Phong Mộc.', undefined, { kind: 'imbue', value: 1, scales: false, element: 'Verdant' }),
   C('ch_imbue_solar', 'Sun Core Charm', 'rare', 5, 'Đòn thường mang hệ Nhật Quang.', undefined, { kind: 'imbue', value: 1, scales: false, element: 'Solar' }),
   C('ch_imbue_astral', 'Star Core Charm', 'epic', 6, 'Đòn thường mang hệ Tinh Quang.', undefined, { kind: 'imbue', value: 1, scales: false, element: 'Astral' }),
-  C('ch_guard_mend', 'Rebound Arrow Charm', 'rare', 2, 'Nhịp Đỡ thành công đầu tiên mỗi lượt địch cộng 1 Cộng Hưởng.', undefined, { kind: 'parry_charge', value: 1, scales: false }),
+  C('ch_guard_mend', 'Rebound Arrow Charm', 'rare', 2, 'Nhịp Đỡ thành công đầu tiên mỗi lượt địch cộng 1 nguồn lực riêng.', undefined, { kind: 'parry_charge', value: 1, scales: false }),
   C('ch_quiet_guard', 'Wind Shield Charm', 'rare', 2, 'Lần Né chủ động đầu tiên mỗi lượt địch tạo giáp bằng 6% HP tối đa.', undefined, { kind: 'dodge_shield', value: .06, scales: true }),
   C('ch_rupture_charge', 'Fault Line Charm', 'epic', 4, 'Đánh trúng địch đang Choáng Phá Thế nhận 1 AP, tối đa một lần mỗi hành động.', undefined, { kind: 'stagger_ap', value: 1, scales: false }),
   C('ch_chainbreak', 'Chainbreaker Charm', 'epic', 3, 'Khi gây Choáng Phá Thế, hồi 6% HP tối đa, tối đa một lần mỗi hành động.', undefined, { kind: 'break_heal', value: .06, scales: true }),

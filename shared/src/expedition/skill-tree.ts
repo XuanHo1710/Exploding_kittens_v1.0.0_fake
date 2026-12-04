@@ -3,7 +3,8 @@
  *  - Tầng mở theo cấp anh hùng (`EXP_BALANCE.skillTree.tierLevels`), tốn Điểm Kỹ Năng (SP).
  *  - Muốn mở tầng t phải có ít nhất 1 nút ở tầng t-1.
  *  - Nhánh thứ 2 của cùng một tầng mở được về sau (cần thêm cấp và tốn gấp đôi) -> lựa chọn sớm có ý nghĩa.
- *  - Nút thay đổi trực tiếp kỹ năng: uy lực, Phá Thế, AP, thêm nhịp đánh, thêm hiệu ứng, chỉ số %, Cộng Hưởng.
+ *  - Nút sửa thẳng kỹ năng: uy lực, Phá Thế, AP, thêm nhịp đánh, thêm hiệu ứng, chỉ số %.
+ *  - Mỗi Anh Hùng có 3 nút ĐỔI LUẬT (t2C = p1, t6A = p2, t6C = p3), luật nằm ở hero-kits; t6B cho sẵn nguồn lực riêng.
  */
 
 import { EXP_BALANCE, treePointsAtLevel, type StatKey } from './balance';
@@ -18,8 +19,8 @@ export type TreeMod =
   | { kind: 'skill_hit'; skillId: string; value: number }
   | { kind: 'skill_effect'; skillId: string; effect: SkillEffect }
   | { kind: 'stat_pct'; stat: StatKey; value: number }
-  | { kind: 'charge_max'; value: number }
-  | { kind: 'charge_power'; value: number }
+  /** nút đổi luật của lối đánh riêng (hero-kits đọc qua `perk`) */
+  | { kind: 'kit_perk'; perk: 'p1' | 'p2' | 'p3' }
   | { kind: 'charge_basic'; value: number }
   | { kind: 'start_charge'; value: number };
 
@@ -30,6 +31,7 @@ export interface TreeNode {
   branch: 'R' | 'A' | 'B' | 'C';
   nameVi: string;
   descVi: string;
+  /** ký tự dự phòng; icon vẽ thật nằm trong atlas ui/tree-icons.png (tools/expedition/export_tree_icons.py), tra theo nodeId */
   icon: string;
   mods: TreeMod[];
 }
@@ -38,6 +40,77 @@ function isOffensive(s: CombatSkillDefinition): boolean {
   return s.targetScope === 'single_enemy' || s.targetScope === 'all_enemies';
 }
 
+type PerkText = readonly [nameVi: string, descVi: string];
+
+/** Ba nút đổi luật của từng Anh Hùng. Luật thật nằm ở hero-kits-a/b/c.ts (tìm `perk(`). */
+export const HERO_PERKS: Readonly<Record<string, Readonly<Record<'p1' | 'p2' | 'p3', PerkText>>>> = {
+  gustave_blade: {
+    p1: ['Tay Quen Gió', 'Lặp lại Song Phong không làm tan Gió.'],
+    p2: ['Bão Đến Sớm', 'Bão Kiếm mở được từ 4 Gió, và giữ lại 1 Gió sau khi mở.'],
+    p3: ['Mắt Bão', 'Bão Kiếm hạ gục được địch thì Miran đánh tiếp ngay.'],
+  },
+  celine_prism: {
+    p1: ['Sơn Bền', 'Màu ướt chỉ trôi khi một nhịp lấy từ 15% máu trở lên.'],
+    p2: ['Nét Đầu Tiên', 'Lần đầu trộn ra một màu mới trên tranh, Karen nhận 1 AP.'],
+    p3: ['Tay Không Rời Cọ', 'Vẽ xong Bức Tranh Trọn, Karen đánh tiếp ngay.'],
+  },
+  bastian_aegis: {
+    p1: ['Gia Hạn', 'Nợ Thép có hạn 6 lượt thay vì 4.'],
+    p2: ['Lãi Nặng', 'Lãi mỗi lượt tăng lên 20%, nợ tối đa tăng thêm 30% máu.'],
+    p3: ['Cùng Phá Sản', 'Khi Vỡ Nợ, mọi địch cũng chịu sát thương bằng nửa số nợ.'],
+  },
+  lyra_frostbow: {
+    p1: ['Đỡ Mà Vẫn Nhìn', 'Đỡ đòn không làm tụt nấc ngắm.'],
+    p2: ['Hơi Thở Sâu', 'Ngắm tối đa 5 nấc, và giữ lại 1 nấc sau khi buông tên.'],
+    p3: ['Tên Xuyên Hàng', 'Buông tên từ 4 nấc vào một địch thì lan 45% sang mọi địch khác.'],
+  },
+  kestrel_dune: {
+    p1: ['Chân Vững Trên Cát', 'Trúng đòn không làm trượt bước múa.'],
+    p2: ['Ngẫu Hứng', 'Bước lặp vẫn ra kết điệu đầu tiên chưa múa thay vì Bước Vấp.'],
+    p3: ['Điệu Mới', 'Mỗi kết điệu múa lần đầu cho Kai 1 AP.'],
+  },
+  nereus_tide: {
+    p1: ['Đê Chắn Sóng', 'Đỡ đòn còn dồn thêm 1 bậc sóng.'],
+    p2: ['Biển Động', 'Sóng Thần chỉ cần 3 bậc sóng.'],
+    p3: ['Sóng Nối Sóng', 'Sóng Thần giữ lại 1 bậc sóng và cho cả đội 1 AP.'],
+  },
+  corvus_night: {
+    p1: ['Ngửi Thấy Máu', 'Mức kết liễu tăng từ 25% lên 35% máu.'],
+    p2: ['Không Rời Bóng', 'Đòn từ bóng mà hạ gục được địch thì vẫn ẩn mình.'],
+    p3: ['Săn Liên Hoàn', 'Con mồi ngã: giữ trọn dấu săn cho con mồi mới. Tự tay hạ gục hồi 2 AP.'],
+  },
+  ignis_valkyrie: {
+    p1: ['Bước Trên Than', 'Né đòn chỉ mất 4 nhiệt thay vì 12.'],
+    p2: ['Nổ Có Chủ Đích', 'Quá Nhiệt mạnh hơn gần 40%, Rhea chỉ mất 7% máu.'],
+    p3: ['Than Không Tắt', 'Sau Sao Nữ Chiến hoặc Quá Nhiệt vẫn còn 35 nhiệt.'],
+  },
+  marina_abyss: {
+    p1: ['Giọng Dày', 'Khúc ca chỉ đứt khi một nhịp lấy từ 20% máu trở lên.'],
+    p2: ['Dư Âm', 'Khúc ca ngân hết hoặc được kết thì để lại sẵn một nốt của khúc đó.'],
+    p3: ['Chuyển Điệu', 'Đổi sang khúc khác: khúc cũ phát tác dụng gấp đôi một lần rồi mới dứt.'],
+  },
+  aurelia_eclipse: {
+    p1: ['Trăng Khát', 'Thế Nguyệt hút 30% máu thay vì 18%.'],
+    p2: ['Thực Dài', 'Nhật Thực kéo dài thêm 1 lượt.'],
+    p3: ['Thực Lệch', 'Hai bên lệch nhau 1 nấc vẫn mở được Nhật Thực, tính theo bên thấp.'],
+  },
+  seraph_glacier: {
+    p1: ['Băng Đặc', 'Mỗi mảnh giáp giảm 55% sát thương thay vì 40%.'],
+    p2: ['Áo Băng Dày', 'Mang tối đa 8 mảnh giáp, vào trận thêm 2 mảnh.'],
+    p3: ['Nhặt Vụn', 'Đập Vỡ thành công thì thu lại nửa số mảnh đã phóng.'],
+  },
+  lumina_chrono: {
+    p1: ['Kim Êm', 'Vặn 3 giờ không còn làm địch nhanh lên.'],
+    p2: ['Tiếng Vọng Rõ', 'Vọng Âm lặp lại 75% sức đòn thay vì 50%.'],
+    p3: ['Nửa Đêm', 'Đánh chuông lớn thì Luma đánh tiếp ngay.'],
+  },
+  jung_afterglow: {
+    p1: ['Bóng Không Tan', 'Mục tiêu ngã thì tàn ảnh chuyển sang kẻ yếu nhất.'],
+    p2: ['Sát Vực', 'Càng ít máu, tàn ảnh nổ càng lớn: tối đa thêm 120% thay vì 80%.'],
+    p3: ['Vết Thứ Ba', 'Vết tàn ảnh thứ ba trên cùng mục tiêu làm cả ba nổ ngay, mạnh hơn 20%.'],
+  },
+};
+
 function buildTree(def: HeroDefinition): TreeNode[] {
   const [bId, a1Id, a2Id, uId] = def.skillIds;
   const b = EXPEDITION_SKILLS_BY_ID[bId];
@@ -45,6 +118,7 @@ function buildTree(def: HeroDefinition): TreeNode[] {
   const a2 = EXPEDITION_SKILLS_BY_ID[a2Id];
   const u = EXPEDITION_SKILLS_BY_ID[uId];
   const mech = heroMechanicOf(def.heroId);
+  const perks = HERO_PERKS[def.heroId];
   const elemStatus = ELEMENT_STATUS[def.element];
   const sName = STATUS_DEFS[elemStatus].nameVi;
   const id = (t: number, br: string) => `${def.heroId}:t${t}${br}`;
@@ -57,7 +131,7 @@ function buildTree(def: HeroDefinition): TreeNode[] {
     branch: 'R',
     icon: '◆',
     nameVi: `Căn Cơ · ${b.nameVi}`,
-    descVi: `${b.nameVi}: +15% uy lực và +15% Phá Thế.`,
+    descVi: `${b.nameVi}: mạnh hơn 15%, Phá Thế nhiều hơn 15%.`,
     mods: [
       { kind: 'skill_power', skillId: bId, value: 0.15 },
       { kind: 'skill_break', skillId: bId, value: 0.15 },
@@ -72,7 +146,7 @@ function buildTree(def: HeroDefinition): TreeNode[] {
     branch: 'A',
     icon: '▲',
     nameVi: `Cường Hóa · ${a1.nameVi}`,
-    descVi: `${a1.nameVi}: +25% uy lực${isOffensive(a1) ? '' : ' (hồi máu / giáp)'}.`,
+    descVi: isOffensive(a1) ? `${a1.nameVi}: mạnh hơn 25%.` : `${a1.nameVi}: hồi máu và tạo giáp nhiều hơn 25%.`,
     mods: [{ kind: 'skill_power', skillId: a1Id, value: 0.25 }],
   });
   nodes.push({
@@ -82,7 +156,7 @@ function buildTree(def: HeroDefinition): TreeNode[] {
     branch: 'B',
     icon: '▼',
     nameVi: `Tinh Giản · ${a1.nameVi}`,
-    descVi: `${a1.nameVi}: giảm 1 AP tiêu hao.`,
+    descVi: `${a1.nameVi}: tốn ít hơn 1 AP.`,
     mods: [{ kind: 'skill_ap', skillId: a1Id, value: -1 }],
   });
 
@@ -95,7 +169,7 @@ function buildTree(def: HeroDefinition): TreeNode[] {
       branch: 'A',
       icon: '✚',
       nameVi: `Liên Kích · ${a2.nameVi}`,
-      descVi: `${a2.nameVi}: thêm 1 nhịp đánh (Timed Hit) với 30% uy lực gốc.`,
+      descVi: `${a2.nameVi}: đánh thêm 1 nhịp (bấm đúng lúc), bằng 30% sức đòn gốc.`,
       mods: [{ kind: 'skill_hit', skillId: a2Id, value: 0.3 }],
     });
     nodes.push({
@@ -105,7 +179,7 @@ function buildTree(def: HeroDefinition): TreeNode[] {
       branch: 'B',
       icon: '☄',
       nameVi: `Nguyên Tố · ${a2.nameVi}`,
-      descVi: `${a2.nameVi}: gây thêm ${sName} ×2 (3 lượt).`,
+      descVi: `${a2.nameVi}: gây thêm ${sName} ×2, kéo dài 3 lượt.`,
       mods: [
         {
           kind: 'skill_effect',
@@ -122,7 +196,7 @@ function buildTree(def: HeroDefinition): TreeNode[] {
       branch: 'A',
       icon: '✚',
       nameVi: `Ân Điển · ${a2.nameVi}`,
-      descVi: `${a2.nameVi}: +30% hiệu quả.`,
+      descVi: `${a2.nameVi}: hiệu quả hơn 30%.`,
       mods: [{ kind: 'skill_power', skillId: a2Id, value: 0.3 }],
     });
     nodes.push({
@@ -132,7 +206,7 @@ function buildTree(def: HeroDefinition): TreeNode[] {
       branch: 'B',
       icon: '⚔',
       nameVi: `Hiệu Triệu · ${a2.nameVi}`,
-      descVi: `${a2.nameVi}: thêm Cường Lực ×1 cho cả đội (2 lượt).`,
+      descVi: `${a2.nameVi}: cả đội được thêm Cường Lực ×1 trong 2 lượt.`,
       mods: [{ kind: 'skill_effect', skillId: a2Id, effect: { kind: 'status', status: 'atk_up', stacks: 1, turns: 2, to: 'allies' } }],
     });
   }
@@ -145,7 +219,7 @@ function buildTree(def: HeroDefinition): TreeNode[] {
     branch: 'A',
     icon: '⚔',
     nameVi: 'Sát Ý',
-    descVi: '+8% ATK, +5% Tỉ lệ chí mạng, +10% ST chí mạng.',
+    descVi: '+8% Tấn công, +5% tỉ lệ chí mạng, +10% sát thương chí mạng.',
     mods: [
       { kind: 'stat_pct', stat: 'atk', value: 0.08 },
       { kind: 'stat_pct', stat: 'critRate', value: 0.05 },
@@ -159,7 +233,7 @@ function buildTree(def: HeroDefinition): TreeNode[] {
     branch: 'B',
     icon: '⛨',
     nameVi: 'Kiên Định',
-    descVi: '+12% HP, +12% DEF, +3% Né tránh.',
+    descVi: '+12% Máu, +12% Phòng thủ, +3% Né tránh.',
     mods: [
       { kind: 'stat_pct', stat: 'hp', value: 0.12 },
       { kind: 'stat_pct', stat: 'def', value: 0.12 },
@@ -175,7 +249,7 @@ function buildTree(def: HeroDefinition): TreeNode[] {
     branch: 'A',
     icon: '✸',
     nameVi: `Khai Thiên · ${u.nameVi}`,
-    descVi: `${u.nameVi}: +30% uy lực.`,
+    descVi: isOffensive(u) ? `${u.nameVi}: mạnh hơn 30%.` : `${u.nameVi}: hiệu quả hơn 30%.`,
     mods: [{ kind: 'skill_power', skillId: uId, value: 0.3 }],
   });
   nodes.push({
@@ -185,7 +259,7 @@ function buildTree(def: HeroDefinition): TreeNode[] {
     branch: 'B',
     icon: '⌁',
     nameVi: `Tốc Thành · ${u.nameVi}`,
-    descVi: `${u.nameVi}: giảm 1 AP và +25% Phá Thế.`,
+    descVi: `${u.nameVi}: tốn ít hơn 1 AP, Phá Thế nhiều hơn 25%.`,
     mods: [
       { kind: 'skill_ap', skillId: uId, value: -1 },
       { kind: 'skill_break', skillId: uId, value: 0.25 },
@@ -199,12 +273,9 @@ function buildTree(def: HeroDefinition): TreeNode[] {
     tier: 6,
     branch: 'A',
     icon: '❖',
-    nameVi: `Đại Thành · ${mech.nameVi}`,
-    descVi: `${mech.nameVi}: tối đa +2 tầng, mỗi tầng bộc phát mạnh thêm 4%.`,
-    mods: [
-      { kind: 'charge_max', value: 2 },
-      { kind: 'charge_power', value: 0.04 },
-    ],
+    nameVi: perks.p2[0],
+    descVi: perks.p2[1],
+    mods: [{ kind: 'kit_perk', perk: 'p2' }],
   });
   nodes.push({
     nodeId: id(6, 'B'),
@@ -213,7 +284,7 @@ function buildTree(def: HeroDefinition): TreeNode[] {
     branch: 'B',
     icon: '✺',
     nameVi: `Dòng Chảy · ${mech.nameVi}`,
-    descVi: `Đòn thường tích thêm +1 ${mech.nameVi}; vào trận với 2 tầng.`,
+    descVi: `Vào trận được cộng ngay 2 lần (mỗi lần: ${mech.unitDescVi}). Mỗi đòn ${b.nameVi} cộng thêm 1 lần.`,
     mods: [
       { kind: 'charge_basic', value: 1 },
       { kind: 'start_charge', value: 2 },
@@ -226,9 +297,9 @@ function buildTree(def: HeroDefinition): TreeNode[] {
     tier: 2,
     branch: 'C',
     icon: '◇',
-    nameVi: `Phá Phong · ${a1.nameVi}`,
-    descVi: `${a1.nameVi}: +35% Phá Thế.`,
-    mods: [{ kind: 'skill_break', skillId: a1Id, value: 0.35 }],
+    nameVi: perks.p1[0],
+    descVi: perks.p1[1],
+    mods: [{ kind: 'kit_perk', perk: 'p1' }],
   });
   nodes.push({
     nodeId: id(3, 'C'),
@@ -237,7 +308,7 @@ function buildTree(def: HeroDefinition): TreeNode[] {
     branch: 'C',
     icon: '✦',
     nameVi: `Thuần Thục · ${a2.nameVi}`,
-    descVi: isOffensive(a2) ? `${a2.nameVi}: +20% uy lực và +20% Phá Thế.` : `${a2.nameVi}: giảm 1 AP tiêu hao.`,
+    descVi: isOffensive(a2) ? `${a2.nameVi}: mạnh hơn 20%, Phá Thế nhiều hơn 20%.` : `${a2.nameVi}: tốn ít hơn 1 AP.`,
     mods: isOffensive(a2)
       ? [{ kind: 'skill_power', skillId: a2Id, value: 0.2 }, { kind: 'skill_break', skillId: a2Id, value: 0.2 }]
       : [{ kind: 'skill_ap', skillId: a2Id, value: -1 }],
@@ -262,7 +333,7 @@ function buildTree(def: HeroDefinition): TreeNode[] {
     branch: 'C',
     icon: '✹',
     nameVi: `Dư Chấn · ${u.nameVi}`,
-    descVi: isOffensive(u) ? `${u.nameVi}: thêm 1 nhịp đánh với 25% uy lực gốc.` : `${u.nameVi}: +25% hiệu quả.`,
+    descVi: isOffensive(u) ? `${u.nameVi}: thêm 1 nhịp dư chấn, bằng 25% sức đòn gốc.` : `${u.nameVi}: hiệu quả hơn 25%.`,
     mods: [isOffensive(u) ? { kind: 'skill_hit', skillId: uId, value: 0.25 } : { kind: 'skill_power', skillId: uId, value: 0.25 }],
   });
   nodes.push({
@@ -271,13 +342,9 @@ function buildTree(def: HeroDefinition): TreeNode[] {
     tier: 6,
     branch: 'C',
     icon: '❂',
-    nameVi: `Khai Mở · ${mech.nameVi}`,
-    descVi: `${mech.nameVi}: tối đa +1 tầng; vào trận với 1 tầng; mỗi tầng mạnh thêm 2%.`,
-    mods: [
-      { kind: 'charge_max', value: 1 },
-      { kind: 'start_charge', value: 1 },
-      { kind: 'charge_power', value: 0.02 },
-    ],
+    nameVi: perks.p3[0],
+    descVi: perks.p3[1],
+    mods: [{ kind: 'kit_perk', perk: 'p3' }],
   });
   return nodes;
 }
@@ -358,14 +425,15 @@ export interface ResolvedSkillMod {
 export interface HeroTreeBonuses {
   skillMods: Record<string, ResolvedSkillMod>;
   statPct: Partial<Record<StatKey, number>>;
-  chargeMax: number;
-  chargePower: number;
+  /** nút đổi luật đã mở: 'p1' | 'p2' | 'p3' */
+  perks: string[];
+  /** nguồn lực riêng nhận thêm mỗi đòn thường / lúc vào trận */
   chargeBasic: number;
   startCharge: number;
 }
 
 export function collectTreeBonuses(inst: Pick<HeroInstance, 'treeNodes'>): HeroTreeBonuses {
-  const out: HeroTreeBonuses = { skillMods: {}, statPct: {}, chargeMax: 0, chargePower: 0, chargeBasic: 0, startCharge: 0 };
+  const out: HeroTreeBonuses = { skillMods: {}, statPct: {}, perks: [], chargeBasic: 0, startCharge: 0 };
   const mod = (sid: string) => (out.skillMods[sid] ??= { power: 0, brk: 0, ap: 0, extraHit: 0, effects: [] });
   for (const nid of inst.treeNodes ?? []) {
     const n = TREE_NODES_BY_ID[nid];
@@ -377,8 +445,7 @@ export function collectTreeBonuses(inst: Pick<HeroInstance, 'treeNodes'>): HeroT
       else if (m.kind === 'skill_hit') mod(m.skillId).extraHit += m.value;
       else if (m.kind === 'skill_effect') mod(m.skillId).effects.push(m.effect);
       else if (m.kind === 'stat_pct') out.statPct[m.stat] = (out.statPct[m.stat] ?? 0) + m.value;
-      else if (m.kind === 'charge_max') out.chargeMax += m.value;
-      else if (m.kind === 'charge_power') out.chargePower += m.value;
+      else if (m.kind === 'kit_perk') out.perks.push(m.perk);
       else if (m.kind === 'charge_basic') out.chargeBasic += m.value;
       else if (m.kind === 'start_charge') out.startCharge += m.value;
     }

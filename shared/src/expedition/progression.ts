@@ -22,6 +22,7 @@ import {
 } from './balance';
 import { EXPEDITION_HEROES_BY_ID, heroCombatSkillIds } from './catalog';
 import { buildCharmLoadout, charmStatsAt, EXPEDITION_CHARMS_BY_ID, grantCharm, rollCharm, type CharmGain } from './charms';
+import { EXPEDITION_REALMS, EXPEDITION_REALMS_BY_ID } from './realms';
 import { collectTreeBonuses, TREE_NODES_BY_ID } from './skill-tree';
 import { itemStatValue, normalizeSignatureItems } from './weapons';
 import type {
@@ -271,12 +272,40 @@ export function grantHeroExp(inst: HeroInstance, amount: number): LevelUpReport 
   };
 }
 
-/** EXP trận đấu: đội ra trận nhận đủ, anh hùng dự bị nhận phần chia. */
+/** Hệ số EXP đuổi cấp của anh hùng cấp `level` khi người cao nhất đội ra trận ở cấp `topLevel`. */
+export function catchUpExpMult(level: number, topLevel: number): number {
+  const b = EXP_BALANCE.level;
+  return 1 + Math.min(b.catchUpMax, Math.max(0, topLevel - level - b.catchUpFreeGap) * b.catchUpPerLevel);
+}
+
+/** Mức cấp hợp với vùng xa nhất đã mở. Không còn hạn sau khi hạ Trùm cuối. */
+export function realmLevelOf(profile: Partial<Pick<ExpeditionProfile, 'unlockedMaps' | 'clearedBosses'>>): number {
+  const b = EXP_BALANCE.level;
+  const last = EXPEDITION_REALMS[EXPEDITION_REALMS.length - 1];
+  if (profile.clearedBosses?.includes(last.bossAltar.bossId)) return Infinity;
+  if (!profile.unlockedMaps?.length) return Infinity;
+  const order = Math.max(1, ...profile.unlockedMaps.map((id) => EXPEDITION_REALMS_BY_ID[id]?.order ?? 1));
+  return b.realmLevels[order - 1] ?? Infinity;
+}
+
+/** Phần EXP trận mà anh hùng cấp `level` được nhận: 1, hoặc `overLevelShare` khi đã vượt mức của vùng. */
+export function overLevelExpShare(profile: Partial<Pick<ExpeditionProfile, 'unlockedMaps' | 'clearedBosses'>>, level: number): number {
+  return level > realmLevelOf(profile) ? EXP_BALANCE.level.overLevelShare : 1;
+}
+
+/** EXP trao cho một việc của đường chính ở vùng `order`: chặng xong, Quán Quân hạ, câu đố giải. */
+export function questExpOf(kind: 'stage' | 'champion' | 'puzzle', order: number): number {
+  const row = EXP_BALANCE.level.questExp[kind];
+  return row[Math.max(1, Math.min(row.length, Math.floor(order) || 1)) - 1] ?? 0;
+}
+
+/** EXP trận đấu: đội ra trận nhận đủ, anh hùng dự bị nhận phần chia; người thấp cấp được cộng thêm để đuổi kịp. */
 export function distributeBattleExp(profile: ExpeditionProfile, exp: number): LevelUpReport[] {
   const reports: LevelUpReport[] = [];
+  const top = Math.max(1, ...profile.activeParty.map((id) => profile.heroes[id]?.level ?? 1));
   for (const [heroId, h] of Object.entries(profile.heroes)) {
     const share = profile.activeParty.includes(heroId) ? 1 : EXP_BALANCE.level.benchExpShare;
-    const r = grantHeroExp(h, exp * share);
+    const r = grantHeroExp(h, exp * share * catchUpExpMult(h.level, top) * overLevelExpShare(profile, h.level));
     if (r) reports.push(r);
   }
   return reports;
@@ -430,6 +459,24 @@ export function rollCharmDrops(params: {
   }
   profile.charmPity = 0;
   return out;
+}
+
+/** Giá Tinh Thể để rèn bùa đang có lên bậc kế. null = chưa có bùa này hoặc đã hết bậc. */
+export function charmForgeCost(profile: Pick<ExpeditionProfile, 'charms'>, charmId: string): number | null {
+  const def = Object.hasOwn(EXPEDITION_CHARMS_BY_ID, charmId) ? EXPEDITION_CHARMS_BY_ID[charmId] : undefined;
+  const rank = def && profile.charms?.[charmId]?.rank;
+  if (!def || !rank || rank >= EXP_BALANCE.charms.maxRank) return null;
+  return Math.round((EXP_BALANCE.charms.forgeCost[rank - 1] * EXP_BALANCE.charms.forgeRarityMult[def.rarity]) / 10) * 10;
+}
+
+/** Rèn bùa: trừ Tinh Thể, lên một bậc. Trả về câu báo lỗi, hoặc null khi xong. Máy chủ và client dùng chung. */
+export function forgeCharm(profile: ExpeditionProfile, charmId: string): string | null {
+  const cost = charmForgeCost(profile, charmId);
+  if (cost === null) return profile.charms && Object.hasOwn(profile.charms, charmId) ? 'Bùa này đã hết bậc.' : 'Chưa có bùa này.';
+  if (profile.expCrystal < cost) return `Cần ${cost} Tinh Thể EXP.`;
+  profile.expCrystal -= cost;
+  profile.charms![charmId].rank += 1;
+  return null;
 }
 
 /** Số bùa kỳ vọng của một trận thắng (để UI công khai). */

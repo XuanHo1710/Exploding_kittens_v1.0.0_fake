@@ -2,9 +2,9 @@
  * Luật chiến đấu mở rộng (dùng chung client / server, tất cả tất định):
  *  - Hiệu ứng trạng thái có cộng dồn (buff / debuff / sát thương theo lượt / khống chế).
  *  - Tương khắc nguyên tố hai chiều (Khắc / Kháng) cho cả anh hùng và quái.
- *  - Tài nguyên "Cộng Hưởng" riêng của từng anh hùng (tích stack → bộc phát).
- *  - Bộ hiệu ứng kỹ năng (kit) của từng anh hùng: gây trạng thái, kích nổ stack, thanh tẩy.
- * Con số cân bằng lấy từ `EXP_BALANCE.status / affinity / charge`.
+ *  - Bộ hiệu ứng kỹ năng của từng anh hùng: gây trạng thái, kích nổ trạng thái, thanh tẩy.
+ *  - Tên nguồn lực riêng của từng anh hùng (luật nằm ở `hero-kits*.ts`).
+ * Con số cân bằng lấy từ `EXP_BALANCE.status / affinity`.
  */
 
 import { EXP_BALANCE } from './balance';
@@ -28,8 +28,17 @@ export const STATUS_IDS = [
   'frostbite',
   'mark',
   'stun',
+  // thêm ở cuối để ô icon cũ trên ui/status-icons.png giữ nguyên chỗ
+  'poison',
 ] as const;
 export type StatusId = (typeof STATUS_IDS)[number];
+
+/**
+ * Trúng Độc: mất máu đầu lượt = ATK người gây × perStack × số lớp (Đại Trùm chịu ít hơn như mọi đòn theo lượt).
+ * Khác Xuất Huyết ở ba chỗ, đều làm độc nhẹ hơn: hệ số thấp hơn (0,12 so với 0,16), chỉ dồn tới 3 lớp (Xuất Huyết 5),
+ * và trúng đòn không rỉ thêm máu. Trúng thêm thì cộng lớp và làm mới số lượt.
+ */
+export const POISON = { perStack: 0.12, maxStacks: 3 } as const;
 
 export interface StatusDef {
   id: StatusId;
@@ -56,6 +65,7 @@ export const STATUS_DEFS: Record<StatusId, StatusDef> = {
   bleed: { id: 'bleed', nameVi: 'Xuất Huyết', icon: '🩸', kind: 'debuff', maxStacks: 5, color: '#ef4444', descVi: 'Đầu lượt mất máu, mỗi đòn trúng làm vết thương rỉ thêm.' },
   frostbite: { id: 'frostbite', nameVi: 'Tê Cóng', icon: '❄', kind: 'debuff', maxStacks: 3, color: '#7dd3fc', descVi: '-8% Tốc độ mỗi tầng; đủ 3 tầng sẽ Đóng Băng 1 lượt.' },
   mark: { id: 'mark', nameVi: 'Ấn Săn', icon: '✜', kind: 'debuff', maxStacks: 1, color: '#e879f9', descVi: 'Đòn kế tiếp nhận vào +35% sát thương rồi tiêu ấn.' },
+  poison: { id: 'poison', nameVi: 'Trúng Độc', icon: '☠', kind: 'debuff', maxStacks: POISON.maxStacks, color: '#84cc16', descVi: 'Đầu lượt mất máu theo số lớp, nhẹ hơn Xuất Huyết. Dồn tối đa 3 lớp, trúng đòn không rỉ thêm.' },
   stun: { id: 'stun', nameVi: 'Đóng Băng / Choáng', icon: '✸', kind: 'debuff', maxStacks: 1, color: '#e2e8f0', descVi: 'Mất lượt kế tiếp. Đại Trùm miễn nhiễm (chuyển thành Trì Hoãn).' },
 };
 
@@ -111,57 +121,39 @@ export const AFFINITY_LABELS_VI: Record<Affinity, string> = {
   neutral: '',
 };
 
-// ---------------------------------------------------------------- hero charge mechanics
-
-export type ChargeFullBonus = 'crit' | 'break' | 'heal' | 'shield' | 'pierce' | 'ap';
+// ---------------------------------------------------------------- nguồn lực riêng
 
 export interface HeroMechanic {
   heroId: string;
+  /** tên lối đánh */
   nameVi: string;
-  descVi: string;
-  max: number;
-  gain: {
-    basic?: number;
-    perfectBeat?: number;
-    parry?: number;
-    dodge?: number;
-    weakHit?: number;
-    support?: number;
-    crit?: number;
-    statusApplied?: number;
-    hurt?: number;
-  };
-  fullBonus: ChargeFullBonus;
-  fullBonusVi: string;
+  /** tên đơn vị nguồn lực mà bùa và cây kỹ năng cộng thêm */
+  unitVi: string;
+  /** 1 đơn vị (bùa, cây kỹ năng) đổi ra cái gì */
+  unitDescVi: string;
 }
 
-const M = (
-  heroId: string,
-  nameVi: string,
-  gain: HeroMechanic['gain'],
-  fullBonus: ChargeFullBonus,
-  fullBonusVi: string,
-  descVi: string,
-): HeroMechanic => ({ heroId, nameVi, gain, fullBonus, fullBonusVi, descVi, max: EXP_BALANCE.charge.defaultMax });
+const M = (heroId: string, nameVi: string, unitVi: string, unitDescVi: string): [string, HeroMechanic] =>
+  [heroId, { heroId, nameVi, unitVi, unitDescVi }];
 
-export const HERO_MECHANICS: Record<string, HeroMechanic> = {
-  gustave_blade: M('gustave_blade', 'Kiếm Khí', { basic: 1, perfectBeat: 1 }, 'crit', 'đòn bộc phát chắc chắn Chí Mạng', 'Tích Kiếm Khí qua đòn thường và nhịp Hoàn Hảo; kỹ năng bộc phát xả toàn bộ Kiếm Khí.'),
-  celine_prism: M('celine_prism', 'Sắc Màu', { basic: 1, support: 1 }, 'heal', 'hồi máu ×1.3 và thanh tẩy debuff', 'Mỗi nét cọ, mỗi lần chữa trị tích thêm Sắc Màu cho bức họa hồi sinh.'),
-  bastian_aegis: M('bastian_aegis', 'Nham Giáp', { basic: 1, parry: 1, hurt: 1 }, 'shield', 'giáp ×1.3 và tự Khiêu Khích', 'Chịu đòn hoặc Đỡ thành công tích Nham Giáp; xả ra thành giáp lửa và đòn nện.'),
-  lyra_frostbow: M('lyra_frostbow', 'Hàn Ấn', { basic: 1, weakHit: 1, statusApplied: 1 }, 'break', 'Phá Thế ×1.5', 'Mỗi lần đánh trúng điểm yếu hoặc gây Tê Cóng tích Hàn Ấn.'),
-  kestrel_dune: M('kestrel_dune', 'Cát Tốc', { basic: 1, dodge: 1, crit: 1 }, 'ap', 'hoàn lại 2 AP', 'Né đòn và chí mạng tích Cát Tốc; bộc phát giúp liên hoàn kỹ năng.'),
-  nereus_tide: M('nereus_tide', 'Thủy Âm', { basic: 1, support: 1, dodge: 1 }, 'heal', 'hồi máu ×1.3 và thanh tẩy debuff', 'Mỗi khúc nhạc tích Thủy Âm; bản thánh ca dùng toàn bộ để chữa lành.'),
-  corvus_night: M('corvus_night', 'Nguyệt Ấn', { basic: 1, statusApplied: 1, weakHit: 1 }, 'pierce', 'xuyên 50% giáp', 'Đánh dấu con mồi tích Nguyệt Ấn; bộc phát xuyên thủng giáp.'),
-  ignis_valkyrie: M('ignis_valkyrie', 'Hỏa Ý', { basic: 1, crit: 1, statusApplied: 1 }, 'crit', 'đòn bộc phát chắc chắn Chí Mạng', 'Thiêu đốt và chí mạng tích Hỏa Ý cho ngọn thương rực cháy.'),
-  marina_abyss: M('marina_abyss', 'Áp Lực', { basic: 1, weakHit: 1 }, 'break', 'Phá Thế ×1.5', 'Đòn khắc hệ tích Áp Lực đáy biển; xả ra nghiền nát thế thủ.'),
-  aurelia_eclipse: M('aurelia_eclipse', 'Nhật Quang', { basic: 1, perfectBeat: 1, crit: 1 }, 'crit', 'đòn bộc phát chắc chắn Chí Mạng', 'Mỗi nhịp kiếm hoàn hảo tích Nhật Quang cho đòn phán quyết.'),
-  seraph_glacier: M('seraph_glacier', 'Băng Tâm', { basic: 1, parry: 1, hurt: 1 }, 'shield', 'giáp ×1.3 và tự Khiêu Khích', 'Đỡ đòn tích Băng Tâm; xả ra dựng thành lũy băng cho cả đội.'),
-  jung_afterglow: M('jung_afterglow', 'Dư Quang', { basic: 1, crit: 1, dodge: 1, perfectBeat: 1 }, 'pierce', 'xuyên 50% giáp', 'Chí mạng, né đòn và nhịp hoàn hảo tích Dư Quang; xả ra thành nhát chém hừng đông xuyên giáp.'),
-  lumina_chrono: M('lumina_chrono', 'Tinh Vận', { basic: 1, support: 1, perfectBeat: 1 }, 'ap', 'hoàn lại 2 AP', 'Giai điệu tinh hà tích Tinh Vận, bộc phát giúp cả đội xoay vòng AP.'),
-};
+export const HERO_MECHANICS: Readonly<Record<string, HeroMechanic>> = Object.fromEntries([
+  M('gustave_blade', 'Gió Nối', 'Gió', '1 Gió'),
+  M('celine_prism', 'Bảng Màu', 'Cọ no màu', '1 lần cọ no màu'),
+  M('bastian_aegis', 'Nợ Thép', 'Nợ Thép', 'khoản nợ bằng 5% máu tối đa'),
+  M('lyra_frostbow', 'Đường Ngắm', 'nấc ngắm', '1 nấc ngắm'),
+  M('kestrel_dune', 'Điệu Múa Cát', 'Nhịp', '1 Nhịp làm kết điệu mạnh hơn'),
+  M('nereus_tide', 'Con Nước', 'sóng dồn', '1 bậc sóng dồn'),
+  M('corvus_night', 'Bóng Săn', 'dấu săn', '1 dấu săn'),
+  M('ignis_valkyrie', 'Lò Nhiệt', 'nhiệt', '12 nhiệt'),
+  M('marina_abyss', 'Khúc Ca Vực Sâu', 'hơi', '1 hơi giữ khúc'),
+  M('aurelia_eclipse', 'Nhật – Nguyệt', 'nấc quỹ đạo', '1 nấc cho bên đang vơi hơn'),
+  M('seraph_glacier', 'Giáp Băng', 'mảnh giáp', '1 mảnh giáp'),
+  M('lumina_chrono', 'Kim Đồng Hồ', 'giờ', 'kim nhích 1 giờ'),
+  M('jung_afterglow', 'Tàn Ảnh', 'Dư Quang', '1 Dư Quang làm tàn ảnh nổ mạnh hơn'),
+]);
 
 export function heroMechanicOf(heroId: string): HeroMechanic {
-  return HERO_MECHANICS[heroId] ?? M(heroId, 'Cộng Hưởng', { basic: 1 }, 'crit', 'đòn bộc phát chắc chắn Chí Mạng', 'Tích cộng hưởng qua đòn thường.');
+  return HERO_MECHANICS[heroId] ?? { heroId, nameVi: 'Lối đánh', unitVi: 'nguồn lực', unitDescVi: '1 đơn vị' };
 }
 
 // ---------------------------------------------------------------- skill kits
@@ -176,8 +168,6 @@ export type SkillEffect =
 
 export interface SkillKit {
   effects?: SkillEffect[];
-  /** xả toàn bộ Cộng Hưởng để tăng uy lực */
-  consume?: boolean;
 }
 
 const st = (status: StatusId, stacks: number, turns: number, to: EffectTarget, chance?: number): SkillEffect => ({
@@ -189,58 +179,62 @@ const st = (status: StatusId, stacks: number, turns: number, to: EffectTarget, c
   chance,
 });
 
-/** Bộ hiệu ứng riêng theo kỹ năng (ghép thêm vào dữ liệu kỹ năng gốc ở catalog). */
+/** Hiệu ứng cố định của kỹ năng (ghép thêm vào dữ liệu gốc ở heroes.ts). Phần đổi theo cơ chế nằm ở hero-kits. */
 export const SKILL_KITS: Record<string, SkillKit> = {
-  // Lâm Phong — kiếm khách xuất huyết + bộc phát chí mạng
+  // Miran — xuất huyết, phá giáp
   gus_gale_lunge: { effects: [st('bleed', 2, 3, 'target')] },
-  gus_overcharge: { effects: [st('def_down', 1, 2, 'target')], consume: true },
-  gus_ult_tempest: { effects: [st('crit_up', 2, 2, 'self'), { kind: 'detonate', status: 'bleed', mult: 0.6 }], consume: true },
-  // Minh Châu — hồi phục, tái sinh, buff tấn công
+  gus_overcharge: { effects: [st('def_down', 1, 2, 'target')] },
+  gus_ult_tempest: { effects: [{ kind: 'detonate', status: 'bleed', mult: 0.6 }] },
+  // Karen — nuôi đội, mở đòn cho người khác
   cel_radiant_mend: { effects: [st('regen', 1, 3, 'allies')] },
   cel_sun_brand: { effects: [st('mark', 1, 3, 'target')] },
-  cel_ult_aurora_canvas: { effects: [st('atk_up', 1, 3, 'allies'), { kind: 'cleanse', to: 'allies' }], consume: true },
-  // Thạch Sơn — khiêu khích, giáp, thiêu đốt
-  bas_bulwark: { effects: [st('taunt', 1, 2, 'self'), st('def_up', 1, 2, 'allies')] },
-  bas_anvil_crush: { effects: [st('burn', 2, 3, 'target'), st('def_down', 1, 2, 'target')], consume: true },
-  bas_ult_bastion: { effects: [st('burn', 1, 3, 'enemies'), st('def_up', 2, 3, 'allies')], consume: true },
-  // Băng Tâm — tê cóng, đóng băng, phá thế
+  celine_prism_ward: { effects: [st('def_up', 1, 2, 'allies')] },
+  // Park — chịu đòn thay
+  bas_bulwark: { effects: [st('def_up', 1, 2, 'allies')] },
+  bas_anvil_crush: { effects: [st('def_down', 1, 2, 'target')] },
+  bas_ult_bastion: { effects: [st('burn', 1, 3, 'enemies')] },
+  bastian_aegis_focus: { effects: [st('taunt', 1, 2, 'self'), st('def_up', 1, 2, 'self')] },
+  bastian_aegis_ward: { effects: [st('def_up', 1, 2, 'allies')] },
+  bastian_aegis_surge: { effects: [st('slow', 1, 2, 'enemies')] },
+  // Se Ok — tê cóng, phá thế
   lyr_basic: { effects: [st('frostbite', 1, 3, 'target', 0.5)] },
-  lyr_triple_icicle: { effects: [st('frostbite', 2, 3, 'target')] },
-  lyr_hail_volley: { effects: [st('slow', 1, 2, 'enemies')], consume: true },
-  lyr_ult_zero_arrow: { effects: [st('frostbite', 3, 3, 'target'), { kind: 'detonate', status: 'frostbite', mult: 0.5 }], consume: true },
-  // Sa Vũ — gia tốc, chí mạng, xuất huyết
+  lyr_triple_icicle: { effects: [st('frostbite', 1, 3, 'target')] },
+  lyr_hail_volley: { effects: [st('slow', 1, 2, 'enemies')] },
+  lyr_ult_zero_arrow: { effects: [st('frostbite', 2, 3, 'target')] },
+  lyra_frostbow_focus: { effects: [st('crit_up', 1, 2, 'self')] },
+  // Kai — tốc độ, xuất huyết
   kes_mirage_step: { effects: [st('crit_up', 1, 3, 'allies')] },
-  kes_sand_flurry: { effects: [st('bleed', 2, 3, 'target')], consume: true },
-  kes_ult_golden_fang: { effects: [st('crit_up', 2, 2, 'self'), { kind: 'detonate', status: 'bleed', mult: 0.5 }], consume: true },
-  // Hải Đăng — tái sinh, thanh tẩy, làm chậm
-  ner_coral_grace: { effects: [st('regen', 2, 3, 'allies')] },
-  ner_riptide_chord: { effects: [st('slow', 1, 2, 'enemies'), st('atk_down', 1, 2, 'enemies')] },
-  ner_ult_leviathan_hymn: { effects: [{ kind: 'cleanse', to: 'allies' }, st('regen', 2, 3, 'allies')], consume: true },
-  // Dạ Vũ — ấn săn, suy yếu, phá giáp
-  cor_umbra_mark: { effects: [st('mark', 1, 3, 'target'), st('atk_down', 1, 2, 'target')] },
-  cor_reaper_arc: { effects: [st('bleed', 1, 3, 'enemies')], consume: true },
-  cor_ult_abyss_Bell: { effects: [st('def_down', 2, 3, 'target'), { kind: 'dispel', to: 'target' }], consume: true },
-  // Hồng Liên — thiêu đốt cộng dồn, kích nổ
+  kes_sand_flurry: { effects: [st('bleed', 2, 3, 'target')] },
+  kes_ult_golden_fang: { effects: [{ kind: 'detonate', status: 'bleed', mult: 0.5 }] },
+  // Nerio — hiệu ứng theo con nước nằm ở hero-kits (shape)
+  ner_coral_grace: { effects: [st('regen', 1, 3, 'allies')] },
+  ner_riptide_chord: { effects: [st('atk_down', 1, 2, 'enemies')] },
+  ner_ult_leviathan_hymn: { effects: [{ kind: 'cleanse', to: 'allies' }] },
+  // Corvin — suy yếu, xoá phép, kéo chậm con mồi
+  cor_umbra_mark: { effects: [st('atk_down', 1, 2, 'target')] },
+  cor_reaper_arc: { effects: [st('bleed', 1, 3, 'enemies')] },
+  cor_ult_abyss_Bell: { effects: [st('def_down', 1, 3, 'target'), { kind: 'dispel', to: 'target' }] },
+  // Rhea — thiêu đốt cộng dồn, kích nổ
   ign_basic: { effects: [st('burn', 1, 3, 'target', 0.5)] },
   ign_magma_dive: { effects: [st('burn', 2, 3, 'target')] },
-  ign_cinder_sweep: { effects: [st('burn', 1, 3, 'enemies')], consume: true },
-  ign_ult_valkyrie_star: { effects: [{ kind: 'detonate', status: 'burn', mult: 0.9 }], consume: true },
-  // Lam Ngọc — trói chân, áp lực, làm chậm
-  mar_vortex_bind: { effects: [st('slow', 2, 2, 'target')] },
-  mar_abyss_geyser: { effects: [st('atk_down', 1, 2, 'enemies')], consume: true },
-  mar_ult_maelstrom: { effects: [st('slow', 2, 2, 'enemies'), st('def_down', 1, 2, 'enemies')], consume: true },
-  // Nhật Hạ — phá giáp, thiêu đốt, cường lực
-  aur_solar_cleave: { effects: [st('def_down', 2, 3, 'target')], consume: true },
-  aur_eclipse_nova: { effects: [st('burn', 1, 3, 'enemies')] },
-  aur_ult_judgement: { effects: [st('atk_up', 2, 3, 'self'), { kind: 'detonate', status: 'burn', mult: 0.6 }], consume: true },
-  // Hàn Thiên — thành lũy băng, khiêu khích, tê cóng
-  ser_glacier_crown: { effects: [st('taunt', 1, 2, 'self'), st('def_up', 1, 3, 'allies')] },
-  ser_shatter_lance: { effects: [st('frostbite', 2, 3, 'target'), { kind: 'detonate', status: 'frostbite', mult: 0.4 }], consume: true },
-  ser_ult_eternal_winter: { effects: [st('frostbite', 2, 3, 'enemies'), st('def_up', 2, 3, 'allies')], consume: true },
-  // Tinh Hà — cường lực, tập trung, ấn săn diện rộng
-  lum_astral_surge: { effects: [st('atk_up', 1, 3, 'allies'), st('crit_up', 1, 3, 'allies')] },
-  lum_starfall_prism: { effects: [st('mark', 1, 2, 'enemies')], consume: true },
-  lum_ult_symphony: { effects: [{ kind: 'cleanse', to: 'allies' }, st('atk_up', 2, 3, 'allies'), st('crit_up', 1, 3, 'allies')], consume: true },
+  ign_cinder_sweep: { effects: [st('burn', 1, 3, 'enemies')] },
+  ign_ult_valkyrie_star: { effects: [{ kind: 'detonate', status: 'burn', mult: 0.8 }] },
+  ignis_valkyrie_focus: { effects: [st('atk_up', 1, 2, 'self')] },
+  ignis_valkyrie_ward: { effects: [st('burn', 1, 3, 'enemies')] },
+  // Mara — trói chân, làm yếu
+  mar_vortex_bind: { effects: [st('slow', 1, 2, 'target')] },
+  mar_abyss_geyser: { effects: [st('atk_down', 1, 2, 'enemies')] },
+  // Aurelia — phá giáp (phần còn lại theo thế, nằm ở hero-kits)
+  aur_solar_cleave: { effects: [st('def_down', 1, 3, 'target')] },
+  // Soren — khiêu khích, tê cóng
+  ser_glacier_crown: { effects: [st('taunt', 1, 2, 'self'), st('def_up', 1, 2, 'allies')] },
+  ser_shatter_lance: { effects: [st('frostbite', 1, 3, 'target')] },
+  ser_ult_eternal_winter: { effects: [st('frostbite', 2, 3, 'enemies'), st('def_up', 1, 2, 'allies')] },
+  seraph_glacier_surge: { effects: [st('frostbite', 1, 3, 'enemies')] },
+  // Luma — cường lực, thanh tẩy, trì hoãn
+  lum_astral_surge: { effects: [st('atk_up', 1, 2, 'allies')] },
+  lum_ult_symphony: { effects: [{ kind: 'cleanse', to: 'allies' }, st('crit_up', 1, 2, 'allies')] },
+  lumina_chrono_surge: { effects: [st('slow', 1, 2, 'enemies')] },
 };
 
 export function describeEffect(e: SkillEffect): string {
