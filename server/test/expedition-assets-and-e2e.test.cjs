@@ -107,7 +107,9 @@ test('asset mapping covers all heroes, outfits and actual wild encounter units',
   }
   const usedLegacySlots = new Set();
   for (const w of shared.EXPEDITION_WILD_PACKS) {
-    const map = JSON.parse(fs.readFileSync(path.join(ASTRAL_EXPEDITION_ROOT, `maps/${w.mapId}/${w.mapId}.tmj`), 'utf8'));
+    // đàn của khu con đứng trên bản đồ của khu con
+    const mapDir = w.zoneId ?? w.mapId;
+    const map = JSON.parse(fs.readFileSync(path.join(ASTRAL_EXPEDITION_ROOT, `maps/${mapDir}/${mapDir}.tmj`), 'utf8'));
     assert.ok([1, 2, 3].includes(map.layers[0].data[w.y * map.width + w.x]), w.wildId);
     for (const id of w.monsterIds) {
       const monster = shared.EXPEDITION_MONSTERS_BY_ID[id];
@@ -230,6 +232,28 @@ test('campaign service replays all 20 gatekeepers and 7 bosses in order from a f
     return result;
   }
 
+  // Đi hết các khu của một vùng: giải câu đố, hạ Quán Quân để lấy Ấn Lửa, rồi về lại vùng chính
+  async function clearZones(areaId, seen = new Set([areaId])) {
+    const area = shared.EXPEDITION_ZONES_BY_ID[areaId];
+    for (const puzzle of area?.puzzles ?? []) {
+      const moves = shared.puzzleRules(puzzle.kind).solve(shared.makePuzzle(puzzle));
+      await svc.zoneAction(pid, 'solve', { puzzleId: puzzle.puzzleId, moves });
+    }
+    const champion = area && shared.championOfZone(areaId);
+    if (champion) {
+      const r = await playEncounterToVictory('wild', champion.packId, area.mapId, champion.championId);
+      assert.equal(r.outcome, 'victory', champion.championId);
+      assert.ok(r.profile.clearedChampions.includes(champion.championId));
+    }
+    for (const portal of shared.areaPortals(areaId)) {
+      if (seen.has(portal.to)) continue;
+      seen.add(portal.to);
+      await svc.zoneAction(pid, 'enter', { portalId: portal.portalId });
+      await clearZones(portal.to, seen);
+      await svc.zoneAction(pid, 'enter', { portalId: portal.toPortalId });
+    }
+  }
+
   for (const realm of shared.EXPEDITION_REALMS) {
     const enter = shared.storySceneFor({ kind: 'enter', mapId: realm.mapId });
     await svc.markStorySeen(pid, { sceneId: enter.sceneId });
@@ -241,6 +265,7 @@ test('campaign service replays all 20 gatekeepers and 7 bosses in order from a f
       assert.equal(r.outcome, 'victory', gkId);
       assert.equal(r.firstClear, true);
     }
+    await clearZones(realm.mapId);
     await svc.markStorySeen(pid, { sceneId: pre.sceneId });
     const result = await playEncounterToVictory('boss', bossId, realm.mapId, bossId);
     assert.equal(result.outcome, 'victory', bossId);

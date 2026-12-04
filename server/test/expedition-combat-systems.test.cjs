@@ -26,7 +26,7 @@ function freshService() {
 }
 
 /** Bot chơi trận: ưu tiên kỹ năng mạnh nhất đủ AP, đánh nhịp theo `hitGrade`, phòng thủ theo `defGrade`. */
-function autoplay(session, { hitGrade = 'perfect', defGrade = 'parry', maxSteps = 260 } = {}) {
+function autoplay(session, { hitGrade = 'perfect', defGrade = 'parry', maxSteps = 260, lastChoice = false } = {}) {
   const sim = structuredClone(session);
   const rng = new shared.Mulberry32(sim.battleSeed);
   const log = [];
@@ -44,6 +44,7 @@ function autoplay(session, { hitGrade = 'perfect', defGrade = 'parry', maxSteps 
         .filter((r) => r.apCost <= actor.ap);
       const pick = usable.sort((a, b) => b.apCost - a.apCost)[0];
       const target = sim.combatants.find((c) => c.side === 'enemy' && c.alive);
+      const open = (shared.heroKitOf(actor.templateId)?.choices?.(sim, actor, shared.EXPEDITION_SKILLS_BY_ID[pick.skill.skillId]) ?? []).filter((c) => !c.disabled);
       rec = {
         stepIndex: step++,
         actorUid: actor.unitUid,
@@ -51,6 +52,7 @@ function autoplay(session, { hitGrade = 'perfect', defGrade = 'parry', maxSteps 
         skillId: pick.skill.skillId,
         targetUid: target?.unitUid,
         timedHitGrades: pick.hits.map(() => hitGrade),
+        ...(lastChoice && open.length ? { choice: open[open.length - 1].id } : {}),
       };
     } else {
       const move = shared.getActiveEnemyMove(sim);
@@ -87,7 +89,6 @@ test('new defensive charms trigger once even during a four-hit enemy turn', () =
       encounterKind: 'gatekeeper', targetId: '01-dawn-meadow_gk_1', mapId: '01-dawn-meadow' });
     const hero = session.combatants.find((unit) => unit.side === 'party');
     const enemy = session.combatants.find((unit) => unit.side === 'enemy');
-    hero.chargeMax = 20;
     session.activeActorUid = enemy.unitUid;
     session.enemyIntent = { actorUid: enemy.unitUid, targetUids: [hero.unitUid],
       move: { moveId: 'charm-defense-probe', nameVi: 'Liên kích', telegraphVi: '', targetScope: 'single', hitBeatsMs: [450, 780, 1110, 1450], powerMult: 1, beamStyle: 'slash' } };
@@ -97,7 +98,10 @@ test('new defensive charms trigger once even during a four-hit enemy turn', () =
   };
   const baseline = run([]);
   const equipped = run(ids);
-  assert.equal(equipped.hero.charge, baseline.hero.charge + 1);
+  // bùa "đỡ đòn nạp nguồn lực" giờ nạp vào lối đánh riêng: với Park là một khoản nợ bằng 5% máu, đúng MỘT lần cho cả chuỗi.
+  // Cú né sau đó làm rơi 15% nợ nên phần chênh còn 85%.
+  const extra = equipped.hero.kit.debt - baseline.hero.kit.debt;
+  assert.ok(Math.abs(extra - equipped.hero.maxHp * 0.05 * 0.85) <= 2, `nợ thêm ${extra}`);
   const shield = equipped.events.filter((event) => event.kind === 'shield' && event.targetUid === equipped.hero.unitUid);
   assert.deepEqual(shield.map((event) => event.amount), [Math.round(equipped.hero.maxHp * .06)]);
 });
@@ -119,19 +123,38 @@ test('enemy intents are deterministic, telegraphed before the turn and replay-ve
   assert.ok(kinds.has('status_apply') || kinds.has('charge_gain'), 'statuses / charge are exercised');
 });
 
-test('statuses stack, DoT ticks, frostbite freezes, charge builds then bursts', () => {
+test('statuses stack, DoT ticks, frostbite freezes, own resource builds then bursts', () => {
   const profile = createStarterProfile('p_status');
-  profile.heroes.ignis_valkyrie = { heroId: 'ignis_valkyrie', level: 10, exp: 0, awakeningRank: 0, shards: 0, skillLevels: {} };
+  // nút Dòng Chảy (t6B): đòn thường nạp thêm nguồn lực riêng
+  profile.heroes.ignis_valkyrie = { heroId: 'ignis_valkyrie', level: 10, exp: 0, awakeningRank: 0, shards: 0, skillLevels: {}, treeNodes: ['ignis_valkyrie:t6B'] };
   profile.heroes.lyra_frostbow = { heroId: 'lyra_frostbow', level: 10, exp: 0, awakeningRank: 0, shards: 0, skillLevels: {} };
   profile.activeParty = ['ignis_valkyrie', 'lyra_frostbow', 'celine_prism'];
-  // đối thủ đủ bền để thanh Cộng Hưởng kịp đầy và bùng nổ (đội sát thương mới đánh rất nhanh)
-  const s = shared.createBattleSession({ battleId: 'b_st', battleSeed: 4242, profile, encounterKind: 'boss', targetId: 'boreal_chevalier', mapId: '02-everfrost-peaks' });
-  const { events, sim } = autoplay(s, { hitGrade: 'perfect', defGrade: 'parry' });
-  assert.equal(sim.state, 'VICTORY');
+  // đối thủ đủ bền (máu gấp 3) để nguồn lực riêng kịp đầy và được tiêu (Se Ok buông tên), không phụ thuộc số trong tuning.ts
+  const fresh = (battleSeed = 4242) => {
+    const s = shared.createBattleSession({ battleId: 'b_st', battleSeed, profile, encounterKind: 'boss', targetId: 'boreal_chevalier', mapId: '02-everfrost-peaks' });
+    for (const c of s.combatants) if (c.isBoss) { c.maxHp *= 3; c.hp *= 3; }
+    return s;
+  };
+  // bot dồn AP vào chiêu nên ít khi đánh thường: cho Rhea đánh thường một lượt để kiểm chắc điều kiện "nạp"
+  const open = fresh();
+  const rhea = open.combatants.find((c) => c.templateId === 'ignis_valkyrie');
+  open.activeActorUid = rhea.unitUid;
+  const opening = shared.executeTurnAction(open, {
+    stepIndex: 0, actorUid: rhea.unitUid, kind: 'player_skill', skillId: 'ign_basic',
+    targetUid: open.combatants.find((c) => c.isBoss).unitUid, timedHitGrades: ['perfect', 'perfect', 'perfect'],
+  }, new shared.Mulberry32(1));
+  assert.ok(opening.some((e) => e.kind === 'charge_gain'), 'own resource accumulates on a basic attack');
+  // diễn biến trận tuỳ hạt giống: gộp vài trận rồi mới kiểm
+  const events = [...opening];
+  for (const seed of [4242, 1, 2, 3, 5, 7, 9]) {
+    const { events: fought, sim } = autoplay(fresh(seed), { hitGrade: 'perfect', defGrade: 'parry', lastChoice: true });
+    assert.equal(sim.state, 'VICTORY');
+    events.push(...fought);
+  }
   assert.ok(events.some((e) => e.kind === 'status_apply' && e.statusId === 'burn'), 'Ignis applies Burn');
   assert.ok(events.some((e) => e.kind === 'status_tick' && e.statusId === 'burn' && e.amount > 0), 'Burn ticks');
-  assert.ok(events.some((e) => e.kind === 'charge_gain'), 'charge accumulates');
-  assert.ok(events.some((e) => e.kind === 'charge_burst'), 'charge is consumed by burst skills');
+  assert.ok(events.some((e) => e.kind === 'charge_gain'), 'own resource accumulates');
+  assert.ok(events.some((e) => e.kind === 'charge_burst'), 'own resource is spent');
   assert.ok(events.some((e) => e.kind === 'freeze') || events.some((e) => e.statusId === 'frostbite'), 'Lyra applies Frostbite');
 });
 

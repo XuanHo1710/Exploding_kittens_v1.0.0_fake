@@ -12,7 +12,8 @@ test('All 6 Regional Bosses & Final Boss Seraphina: multi-phase HP thresholds, B
   assert.equal(finals.length, 1);
   assert.equal(finals[0].bossId, 'astral_painter_seraphina');
   assert.equal(finals[0].mapId, '07-aurora-zenith');
-  assert.equal(finals[0].phases.length, 3);
+  // đợt 012: Seraphina thêm pha 4, sáu Trùm kia đều ba pha
+  assert.equal(finals[0].phases.length, 4);
 
   // Verify sequential realm unlock chain across the 6 Regional Bosses
   const expectedChain = [
@@ -27,7 +28,7 @@ test('All 6 Regional Bosses & Final Boss Seraphina: multi-phase HP thresholds, B
     const b = shared.EXPEDITION_BOSSES_BY_ID[bossId];
     assert.ok(b, `Missing boss ${bossId}`);
     assert.equal(b.unlocksMapId, unlocks);
-    assert.ok(b.phases.length >= 2, `${bossId} must have at least 2 phases`);
+    assert.equal(b.phases.length, 3, `${bossId} phải có ba pha`);
   }
 
   // Test Boreal Chevalier Break-Shield shatter on Stagger

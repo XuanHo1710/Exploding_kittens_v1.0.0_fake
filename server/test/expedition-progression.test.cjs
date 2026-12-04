@@ -173,3 +173,62 @@ test('battle victory: verified replay (with EVA), drops and level-up reports', a
   delete process.env.EXPEDITION_FORCE_MEMORY_REDIS;
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
+
+test('EXP đuổi cấp: người mới cấp 1 theo kịp đội nhanh, người ngang cấp không được thêm', () => {
+  const hero = (heroId, level) => ({ heroId, level, exp: 0, awakeningRank: 0, shards: 0, skillLevels: {} });
+  assert.equal(shared.catchUpExpMult(20, 20), 1);
+  assert.equal(shared.catchUpExpMult(20 - B.level.catchUpFreeGap, 20), 1);
+  assert.equal(shared.catchUpExpMult(25, 20), 1, 'người cao cấp hơn không bị trừ');
+  assert.equal(shared.catchUpExpMult(1, 60), 1 + B.level.catchUpMax, 'có trần');
+  const profile = { activeParty: ['gustave_blade', 'jung_afterglow'], heroes: { gustave_blade: hero('gustave_blade', 20), jung_afterglow: hero('jung_afterglow', 1), celine_prism: hero('celine_prism', 1) } };
+  const perBattle = 3 * (B.wild.expPerEnemyBase + B.wild.expPerEnemyPerRealm * 5);
+  let battles = 0;
+  while (profile.heroes.jung_afterglow.level < 15 && battles < 60) { shared.distributeBattleExp(profile, perBattle); battles += 1; }
+  assert.ok(battles <= 14, `cần ${battles} trận quái thường vùng 5 để lên cấp 15`);
+  assert.ok(profile.heroes.celine_prism.level > 5, 'người dự bị cũng lên cấp');
+  assert.ok(profile.heroes.celine_prism.level <= profile.heroes.jung_afterglow.level, 'dự bị không nhanh hơn người ra trận');
+});
+
+test('rèn bùa: trừ đúng tinh thể, dừng ở bậc cuối, không nhận id lạ', () => {
+  const S = shared;
+  const def = S.EXPEDITION_CHARMS.find((c) => c.rarity === 'epic');
+  const p = { charms: { [def.charmId]: { rank: 1, obtainedAt: 0 } }, expCrystal: 10_000 };
+  let paid = 0;
+  for (let r = 1; r < S.EXP_BALANCE.charms.maxRank; r++) {
+    const cost = S.charmForgeCost(p, def.charmId);
+    assert.ok(cost > 0);
+    paid += cost;
+    assert.equal(S.forgeCharm(p, def.charmId), null);
+    assert.equal(p.charms[def.charmId].rank, r + 1);
+  }
+  assert.equal(p.expCrystal, 10_000 - paid);
+  assert.equal(S.charmForgeCost(p, def.charmId), null);
+  assert.match(S.forgeCharm(p, def.charmId), /hết bậc/);
+  for (const bad of ['khong_co', '__proto__', 'constructor', 'toString']) assert.equal(typeof S.forgeCharm(p, bad), 'string');
+  const poor = { charms: { [def.charmId]: { rank: 1, obtainedAt: 0 } }, expCrystal: 10 };
+  assert.match(S.forgeCharm(poor, def.charmId), /Cần/);
+  assert.equal(poor.charms[def.charmId].rank, 1);
+  assert.equal(poor.expCrystal, 10);
+});
+
+test('EXP: vượt mức cấp của vùng thì nhận ít đi, mở vùng mới hoặc xong Trùm cuối thì lại đủ', () => {
+  const S = shared;
+  const maps = S.EXPEDITION_REALMS.map((r) => r.mapId);
+  const levels = S.EXP_BALANCE.level.realmLevels;
+  assert.equal(levels.length, 7);
+  for (let i = 1; i < 7; i++) assert.ok(levels[i] > levels[i - 1]);
+  const p = { unlockedMaps: [maps[0]], clearedBosses: [] };
+  assert.equal(S.overLevelExpShare(p, levels[0]), 1);
+  assert.equal(S.overLevelExpShare(p, levels[0] + 1), S.EXP_BALANCE.level.overLevelShare);
+  p.unlockedMaps.push(maps[1]);
+  assert.equal(S.overLevelExpShare(p, levels[0] + 1), 1);
+  p.clearedBosses.push(S.EXPEDITION_REALMS[6].bossAltar.bossId);
+  assert.equal(S.overLevelExpShare(p, 59), 1);
+});
+
+test('thưởng của đợt 012 không dồn vào một chỗ: khu con không quá 60% tổng Ấn từ rương và câu đố', () => {
+  const S = shared;
+  const zoneSeal = S.EXPEDITION_ZONES.flatMap((z) => [...z.spec.chests.map((c) => c.astralSealReward), ...z.puzzles.map((q) => q.rewardSeal ?? 0)]).reduce((a, b) => a + b, 0) + S.EXPEDITION_CHAMPIONS.reduce((a, c) => a + c.rewardSeal, 0);
+  const firstClear = [...S.EXPEDITION_BOSSES, ...S.EXPEDITION_GATEKEEPERS].reduce((a, b) => a + b.firstClearAstralSeal, 0) + S.EXPEDITION_REALMS.flatMap((r) => r.chests).reduce((a, c) => a + c.astralSealReward, 0);
+  assert.ok(zoneSeal <= (zoneSeal + firstClear) * 0.6, `khu con ${zoneSeal}, vùng gốc ${firstClear}`);
+});

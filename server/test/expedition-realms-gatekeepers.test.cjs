@@ -39,7 +39,7 @@ test('7 Realms & 20 Gatekeepers: sequential order, >=6-tile safe respawn anchors
   // Cannot warp to Snow before defeating Meadow Boss Sylvan Warden
   await assert.rejects(() => svc.warpRealm(pid, { fromMapId: '01-dawn-meadow', toMapId: '02-everfrost-peaks' }), /Đại Trùm/);
 
-  // Cannot reach second Meadow anchor (x=34) before clearing Gatekeepers at x=18 and x=30
+  // Trạm nghỉ thứ hai ở bên kia cầu đá: phải hạ Gác Cổng đầu tiên mới tới được
   await assert.rejects(() => svc.reachAnchor(pid, { mapId: '01-dawn-meadow', anchorId: 'meadow_anchor_2' }), /đánh bại/);
 
   // Cannot challenge Meadow Boss before clearing all 3 Meadow Gatekeepers
