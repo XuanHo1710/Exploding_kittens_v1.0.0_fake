@@ -1,0 +1,87 @@
+/* Thao tác ra đòn: bảng pixel ở giữa phía dưới sân khấu, chừa chỗ cho đồng đội (trái) và thẻ nhân vật (phải). */
+.atk-root {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  touch-action: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.atk-panel {
+  position: absolute;
+  left: 50%;
+  bottom: 2.4cqh;
+  transform: translateX(-50%);
+  display: grid;
+  justify-items: center;
+  gap: .5cqh;
+  animation: atk-in .12s ease-out both;
+}
+.atk-root.during .atk-panel { bottom: 1.6cqh; }
+@keyframes atk-in { from { opacity: 0; translate: 0 1.6cqh; } }
+.atk-panel canvas {
+  display: block;
+  image-rendering: pixelated;
+  filter: drop-shadow(0 .4cqh 0 rgba(0, 0, 0, .55));
+}
+.atk-head {
+  display: flex;
+  align-items: center;
+  gap: 1.6cqh;
+  min-height: 3.2cqh;
+  padding: .25cqh 2.2cqh;
+  font-size: 2.3cqh;
+  white-space: nowrap;
+  background: linear-gradient(90deg, transparent, rgba(7, 7, 10, .88) 12%, rgba(7, 7, 10, .88) 88%, transparent);
+}
+.atk-head b { font-weight: 600; font-variant: small-caps; letter-spacing: .04em; color: var(--atk); }
+.atk-head em { font: 700 1.9cqh var(--sans); font-style: normal; }
+.atk-head em.pop { animation: atk-pop .16s ease-out both; }
+@keyframes atk-pop { from { transform: scale(1.5); } }
+.atk-head em.tone-perfect { color: #ffe27a; }
+.atk-head em.tone-good { color: #c3cbd6; }
+.atk-head em.tone-off { color: #e09a8c; }
+.atk-keys { display: inline-flex; align-items: center; gap: .6cqh; }
+.atk-keys i { font: 1.6cqh var(--sans); font-style: normal; color: var(--paper-dim); }
+.ui-stage .atk-keys kbd { border-radius: .3cqh; border-color: var(--atk); min-width: 2.8cqh; }
+.atk-hint {
+  margin: 0;
+  padding: .35cqh 2.4cqh;
+  font: 1.9cqh/1.3 var(--sans);
+  color: var(--paper);
+  text-align: center;
+  background: linear-gradient(90deg, transparent, rgba(7, 7, 10, .9) 10%, rgba(7, 7, 10, .9) 90%, transparent);
+}
+/* nút hướng cho chuột và chạm */
+.atk-pad {
+  position: absolute;
+  left: calc(100% + 1.4cqh);
+  bottom: 3cqh;
+  display: grid;
+  grid-template: repeat(3, 5cqh) / repeat(3, 5cqh);
+}
+.exp-root .ui-stage .atk-pad button {
+  touch-action: none;
+  background: rgba(20, 16, 12, .86);
+  box-shadow: inset 0 0 0 .25cqh var(--atk);
+}
+.exp-root .ui-stage .atk-pad button::after {
+  content: '';
+  display: block;
+  width: 0;
+  margin: auto;
+  border: 1.1cqh solid transparent;
+  border-bottom: 1.5cqh solid #fff3c0;
+  translate: 0 -.5cqh;
+}
+.exp-root .ui-stage .atk-pad button:active { background: #fff3c0; }
+.atk-pad-up { grid-area: 1 / 2; }
+.atk-pad-left { grid-area: 2 / 1; rotate: -90deg; }
+.atk-pad-right { grid-area: 2 / 3; rotate: 90deg; }
+.atk-pad-down { grid-area: 3 / 2; rotate: 180deg; }
+@media (pointer: coarse) {
+  .atk-pad { grid-template: repeat(3, 10cqh) / repeat(3, 10cqh); bottom: 1cqh; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .atk-panel, .atk-head em.pop { animation: none; }
+}

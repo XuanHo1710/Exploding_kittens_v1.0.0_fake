@@ -1,13 +1,25 @@
 /**
- * Vũ đạo 3D cho từng kỹ năng của Miran (gustave_blade, Phong Mộc — kiếm gió).
+ * Vũ đạo ra đòn của 13 Anh Hùng. Mỗi người một cách di chuyển, nhìn là nhận ra:
  *
- * Mỗi kỹ năng có:
- *  - `pose(t)`: tư thế theo từng khung (nhảy cao, nghiêng, nén / duỗi người, lao, xoay vòng) tính theo thời gian
- *    tương đối với nhịp đánh, khớp đúng mốc sát thương của engine.
- *  - `close`: có áp sát mục tiêu hay đứng tại chỗ tung chiêu.
- *  - `emit`: hiệu ứng liên tục (hào quang, vòng pháp trận, lá gió cuốn) và `impact`: hiệu ứng ở từng nhịp trúng đòn.
- * battle3d.ts chỉ việc gọi; mọi tham số vũ đạo nằm ở đây để chỉnh tay dễ dàng.
+ *   Miran   lướt thấp, đổi bên, đâm xuyên qua địch        Rhea    lao thẳng, nhảy thật cao rồi cắm xuống
+ *   Karen   xoay mũi chân, vung cọ rộng                   Mara    đứng xa quất roi, vẫy tay như nhạc trưởng
+ *   Park    bước nặng, húc khiên, dậm đất                 Aurelia chậm mà nặng, treo mình trên không
+ *   Se Ok   đứng xa giương cung, nín rồi thả              Soren   dựng khiên, đứng im như tượng rồi đâm
+ *   Kai     múa vòng quanh địch                           Luma    nhảy cóc từng giây, lùi lại như tua ngược
+ *   Nerio   nhấp nhô trên sóng, kéo rồi đẩy               Jung    rút kiếm chớp, biến mất, hiện phía sau
+ *   Corvin  tan vào bóng, hiện sau lưng
+ *
+ * Mỗi chiêu là một dãy khoá hình (`Key`). Mốc thời gian luôn tính từ các nhịp đánh thật, nên agent lối đánh đổi nhịp
+ * hay đổi số nhịp thì vũ đạo tự co giãn theo. battle3d.ts chỉ gọi `pose`, `emit`, `impact`; khung sprite lấy qua `heroChoreoFrame`.
  */
+
+import type { FxCue, PoseCell } from './battle-contracts';
+import { skillCell } from './hero-choreo-cells';
+import { CUE_SKILLS, FX_HIT, HERO_SIDE, heroShort, skillCues, skillHitStop, skillRecoil } from './hero-choreo-cues';
+import { playHeroStrike, type StrikeSfxKind } from './sound';
+
+export { HERO_ASSAULT } from './hero-choreo-assault';
+export { heroSupportCues } from './hero-choreo-cues';
 
 export interface ChoreoTime {
   now: number;
@@ -19,7 +31,13 @@ export interface ChoreoTime {
   dir: number;
 }
 
-export interface ChoreoPose { sx: number; sy: number; lift: number; tilt: number; push: number; spin: number }
+export interface ChoreoPose {
+  sx: number; sy: number; lift: number; tilt: number; push: number; spin: number;
+  /** dịch theo chiều sâu sân (Z), dương = về phía người xem */
+  side?: number;
+  /** độ hiện hình 0..1 (tan vào bóng, chớp mất) */
+  alpha?: number;
+}
 
 /** Hiệu ứng mà vũ đạo yêu cầu sân khấu 3D vẽ. */
 export type ChoreoFx =
@@ -47,794 +65,1001 @@ export interface SkillChoreo {
   /** gọi đúng lúc nhịp `i` chạm */
   impact?(i: number, count: number): ChoreoFx[];
   projectile?: ChoreoProjectile;
+  /** khung sprite theo thời gian (hàng 0..5, cột 0..5) */
+  frame?(now: number, beatT: readonly number[]): { row: number; frame: number };
+  /** tiếng vũ khí riêng của chiêu (thiếu = tiếng mặc định của anh hùng) */
+  sfx?: StrikeSfxKind;
+  /** hiệu ứng pixelfx của cả chiêu, gọi một lần; `delayMs` tính từ lúc chiêu bắt đầu (có thể âm) */
+  cues?(beats: readonly number[]): FxCue[];
+  /** tư thế trên sheet battle2; `undefined` = về tư thế chờ hoặc dùng khung cũ */
+  cell?(now: number, beatT: readonly number[]): PoseCell | undefined;
+  /** địch giật lùi bao xa ở nhịp `beat` (đơn vị thế giới) */
+  recoil?(beat: number, count: number): number;
+  /** khựng hình ở nhịp `beat` (ms) */
+  hitStopMs?(beat: number, count: number): number;
 }
 
-const WIND = 0x8dffb0;
-const WIND_HI = 0xe8fff0;
-const TEAL = 0x6fe7d8;
+// ===================================================================== bộ dựng khoá hình
+
+type Cell = readonly [row: number, frame: number];
+/** i = tăng tốc, o = hãm lại, l = đều, s = nhảy bậc (giữ rồi đổi ngay), m = mượt hai đầu */
+type Ease = 'i' | 'o' | 'l' | 's' | 'm';
+
+interface Key {
+  t: number;
+  /** tiến (+) / lùi (−) */ x?: number;
+  /** độ cao */ y?: number;
+  /** chiều sâu */ z?: number;
+  /** nghiêng: + chúi về phía địch, − ngả ra sau */ tilt?: number;
+  sx?: number; sy?: number;
+  /** số vòng xoay (cộng dồn) */ spin?: number;
+  /** hiện hình */ a?: number;
+  f?: Cell; e?: Ease;
+  /** run người tới khoá kế */ shake?: number;
+}
+
+interface Cx { b: readonly number[]; first: number; last: number; n: number }
+type Score = (c: Cx) => Key[];
+
 const clamp01 = (n: number) => Math.max(0, Math.min(1, n));
-const smooth = (n: number) => n * n * (3 - 2 * n);
-const base = (): ChoreoPose => ({ sx: 1, sy: 1, lift: 0, tilt: 0, push: 0, spin: 0 });
-/** độ gần nhịp: 1 ngay tại nhịp, 0 khi cách xa hơn `w` ms */
-const near = (now: number, at: number, w: number, lead = 0) => Math.max(0, 1 - Math.abs(now - at + lead) / w);
-
-const MIRAN: Record<string, SkillChoreo> = {
-  // ------------------------------------------------ Trảm Phong Liên Nhịp (đánh thường): lướt thấp, 2 nhát ngang chéo
-  gus_basic: {
-    close: true,
-    pose: ({ now, approach, beatT, dir }) => {
-      const p = base();
-      p.lift = Math.sin(approach * Math.PI) * 0.35 * (approach < 1 ? 1 : 0);
-      p.tilt = dir * 0.18 * Math.sin(approach * Math.PI);
-      beatT.forEach((bt, i) => {
-        const k = near(now, bt, 120, 20);
-        if (!k) return;
-        p.tilt = dir * 0.32 * (i % 2 ? -1 : 1) * k;
-        p.push += 0.32 * k;
-        p.sx = Math.max(p.sx, 1 + 0.14 * k);
-        p.sy = Math.min(p.sy, 1 - 0.08 * k);
-      });
-      return p;
-    },
-    emit: ({ approach }) => (approach > 0 && approach < 1 ? [{ kind: 'leaves', at: 'self', count: 1, up: 0.4, spread: 0.6 }] : []),
-    impact: (i) => [
-      { kind: 'slash', at: 'target', rot: i % 2 ? -0.9 : 0.25, scale: 1.05, color: WIND },
-      { kind: 'sparks', at: 'target', count: 6, color: WIND_HI },
-      { kind: 'leaves', at: 'target', count: 5 },
-    ],
-  },
-
-  // ------------------------------------------------ Lốc Kiếm Đột Kích: xoáy lốc lao tới → hất kiếm lên trời → bổ xuống
-  gus_gale_lunge: {
-    close: true,
-    pose: ({ now, rel, approach, beatT, dir }) => {
-      const p = base();
-      if (rel < -510) {
-        const k = smooth(clamp01((rel + 900) / 390));
-        p.sx = 1 + 0.16 * k; p.sy = 1 - 0.14 * k; p.tilt = -dir * 0.18 * k;
-        return p;
-      }
-      if (approach < 1) { // xoáy 3 vòng khi lao
-        p.spin = approach * 3;
-        p.lift = Math.sin(approach * Math.PI) * 0.6;
-        p.tilt = dir * 0.2;
-        return p;
-      }
-      const [b0, b1 = b0 + 220] = beatT;
-      const k = clamp01((now - b0 + 60) / (b1 - b0 + 60));
-      if (k > 0 && k < 1) {
-        p.lift = 1.5 * Math.sin(k * Math.PI);
-        p.tilt = dir * (k < 0.5 ? -0.35 : 0.45);
-        p.sy = k < 0.5 ? 1.12 : 1;
-      }
-      const slam = near(now, b1, 90, -20);
-      if (slam) { p.sy = 1 - 0.16 * slam; p.sx = 1 + 0.18 * slam; }
-      return p;
-    },
-    emit: ({ rel, approach }) => {
-      if (rel < -510) return [{ kind: 'ring', at: 'self', size: 1.4, life: 260, color: WIND }];
-      if (approach < 1) return [{ kind: 'leaves', at: 'self', count: 3, up: 1.2, spread: 1.2 }];
-      return [];
-    },
-    impact: (i) => i === 0
-      ? [{ kind: 'slash', at: 'target', rot: Math.PI / 2, scale: 1.4, color: WIND, height: 1.6 },
-         { kind: 'leaves', at: 'target', count: 10, up: 3 }, { kind: 'sparks', at: 'target', count: 8, color: WIND_HI }]
-      : [{ kind: 'slash', at: 'target', rot: -Math.PI / 2, scale: 1.7, color: WIND_HI },
-         { kind: 'ring', at: 'target', size: 3.2, color: WIND }, { kind: 'burst', at: 'target', color: WIND_HI },
-         { kind: 'shake', amp: 0.18, ms: 160 }],
-  },
-
-  // ------------------------------------------------ Đạn Ma Đạo Phá Thế: đứng vững, pháp trận dưới chân, bắn 2 viên đạn gió
-  gus_overcharge: {
-    close: false,
-    projectile: { color: TEAL, size: 0.55, arc: 1.6, flight: 400 },
-    pose: ({ now, rel, beatT, dir }) => {
-      const p = base();
-      const charge = clamp01((rel + 700) / 450);
-      p.sy = 1 + 0.06 * charge; p.tilt = -dir * 0.08 * charge; p.push = -0.18 * charge;
-      for (const bt of beatT) {
-        const k = near(now, bt - 400, 110, -40);
-        if (k) { p.push -= 0.28 * k; p.sx = 1 + 0.1 * k; p.tilt = -dir * 0.2 * k; }
-      }
-      return p;
-    },
-    emit: ({ rel, beatT, now }) => (rel > -700 && now < beatT[beatT.length - 1]
-      ? [{ kind: 'ring', at: 'self', size: 1.8, life: 420, color: TEAL }, { kind: 'motes', at: 'self', count: 2, color: TEAL, rise: 2.2 }]
-      : []),
-    impact: (i, n) => [
-      { kind: 'burst', at: 'target', color: TEAL },
-      { kind: 'sparks', at: 'target', count: 14, color: 0xbffff3 },
-      { kind: 'ring', at: 'target', size: i === n - 1 ? 2.6 : 1.6, color: TEAL },
-      ...(i === n - 1 ? [{ kind: 'shake', amp: 0.16, ms: 140 } as ChoreoFx] : []),
-    ],
-  },
-
-  // ------------------------------------------------ Tụ Lực: gồng run người, hào quang dâng lên → nhảy bổ một nhát khổng lồ
-  gustave_blade_focus: {
-    close: true,
-    pose: ({ now, rel, beatT, dir }) => {
-      const p = base();
-      const b0 = beatT[0];
-      const charge = clamp01((rel + 900) / 640);
-      if (rel < -260) {
-        p.sx = 1 + 0.18 * charge; p.sy = 1 - 0.16 * charge;
-        p.tilt = Math.sin(now / 24) * 0.05 * charge - dir * 0.1 * charge; // run lên vì dồn lực
-        return p;
-      }
-      const k = clamp01((now - (b0 - 260)) / 260);
-      if (k < 1) { p.lift = 2.4 * Math.sin(k * Math.PI * 0.5 + (k > 0.6 ? (k - 0.6) * 2.4 : 0)) * (1 - Math.max(0, k - 0.75) * 4); p.tilt = dir * (k < 0.6 ? -0.25 : 0.55); p.sy = 1.15; }
-      const slam = near(now, b0, 120, -30);
-      if (slam) { p.sy = 1 - 0.22 * slam; p.sx = 1 + 0.26 * slam; p.lift = 0; }
-      return p;
-    },
-    emit: ({ rel }) => (rel < -260 ? [{ kind: 'motes', at: 'self', count: 3, color: WIND, rise: 3.2 }, { kind: 'leaves', at: 'self', count: 1, up: 2, spread: 0.5 }] : []),
-    impact: () => [
-      { kind: 'slash', at: 'target', rot: -Math.PI / 2 + 0.15, scale: 2.5, color: WIND_HI },
-      { kind: 'ring', at: 'target', size: 3, color: WIND_HI },
-      { kind: 'ring', at: 'target', size: 5.5, life: 520, color: WIND },
-      { kind: 'sparks', at: 'target', count: 22, color: WIND_HI },
-      { kind: 'leaves', at: 'target', count: 16, up: 3.5 },
-      { kind: 'shake', amp: 0.3, ms: 240 },
-    ],
-  },
-
-  // ------------------------------------------------ Bộc Phát: đứng tại chỗ, mỗi nhịp một luồng gió lan khắp phe địch
-  gustave_blade_surge: {
-    close: false,
-    pose: ({ now, beatT, dir }) => {
-      const p = base();
-      beatT.forEach((bt, i) => {
-        const k = near(now, bt, 160, 60);
-        if (!k) return;
-        p.lift = Math.max(p.lift, 0.55 * k);
-        p.push += 0.25 * k;
-        p.sy = Math.max(p.sy, 1 + 0.1 * k);
-        p.tilt = dir * 0.22 * (i % 2 ? -1 : 1) * k;
-      });
-      return p;
-    },
-    emit: ({ rel }) => (rel > -400 ? [{ kind: 'leaves', at: 'self', count: 2, up: 1.5, spread: 1.6 }] : []),
-    impact: (i) => [
-      { kind: 'ring', at: 'self', size: 10, life: 360, color: WIND },
-      { kind: 'burst', at: 'targets', color: WIND_HI },
-      { kind: 'leaves', at: 'targets', count: 6, up: 2 },
-      ...(i === 2 ? [{ kind: 'shake', amp: 0.16, ms: 140 } as ChoreoFx] : []),
-    ],
-  },
-
-  // ------------------------------------------------ Thiên Phong Thập Tự Trảm (tối thượng): vọt lên trời, chém chữ thập
-  // trên đầu phe địch, xoay một vòng, rồi giáng cột gió xuống giữa trận
-  gus_ult_tempest: {
-    close: true,
-    pose: ({ now, rel, beatT, dir }) => {
-      const p = base();
-      const [b0, , b2, b3 = b2] = beatT;
-      if (rel < -560) {
-        const k = smooth(clamp01((rel + 1000) / 440));
-        p.sx = 1 + 0.2 * k; p.sy = 1 - 0.2 * k; p.tilt = Math.sin(now / 30) * 0.04 * k;
-        return p;
-      }
-      const rise = clamp01((now - (b0 - 560)) / 420);
-      p.lift = 4.2 * (1 - (1 - rise) ** 3);
-      p.sy = rise < 1 ? 1.12 : 1;
-      beatT.forEach((bt, i) => {
-        const k = near(now, bt, 130, 20);
-        if (k && i < 2) p.tilt = dir * 0.55 * (i === 0 ? 1 : -1) * k; // hai nhát chéo thành chữ thập
-      });
-      if (now > b2 - 150 && now < b2 + 120) p.spin = clamp01((now - b2 + 150) / 270); // xoay một vòng
-      const plunge = clamp01((now - (b3 - 170)) / 170);
-      if (plunge > 0) { p.lift *= 1 - plunge; p.tilt = dir * 0.5 * (1 - plunge); p.sy = 1.2 - 0.4 * near(now, b3, 100, -30); }
-      if (now > b3) { p.lift = 0; const k = near(now, b3, 140, -50); p.sx = 1 + 0.3 * k; p.sy = 1 - 0.25 * k; }
-      return p;
-    },
-    emit: ({ rel, beatT, now }) => {
-      if (rel < -560) return [{ kind: 'motes', at: 'self', count: 3, color: WIND, rise: 4 }, { kind: 'ring', at: 'self', size: 2.2, life: 300, color: WIND }];
-      if (now < beatT[beatT.length - 1]) return [{ kind: 'leaves', at: 'center', count: 3, up: 3, spread: 3.5 }];
-      return [];
-    },
-    impact: (i, n) => {
-      if (i < 2) return [
-        { kind: 'slash', at: 'targets', rot: i === 0 ? Math.PI / 4 : -Math.PI / 4, scale: 2.4, color: WIND_HI, height: 1.4 },
-        { kind: 'sparks', at: 'targets', count: 8, color: WIND_HI }, { kind: 'shake', amp: 0.14, ms: 120 },
-      ];
-      if (i < n - 1) return [
-        { kind: 'slash', at: 'targets', rot: Math.PI / 2, scale: 2.2, color: WIND },
-        { kind: 'leaves', at: 'center', count: 18, up: 4, spread: 3 },
-      ];
-      return [
-        { kind: 'pillar', at: 'center', color: WIND_HI },
-        { kind: 'ring', at: 'center', size: 4, color: WIND_HI }, { kind: 'ring', at: 'center', size: 8, life: 600, color: WIND },
-        { kind: 'ring', at: 'center', size: 12, life: 800, color: TEAL },
-        { kind: 'burst', at: 'targets', color: WIND_HI }, { kind: 'sparks', at: 'targets', count: 16, color: WIND_HI },
-        { kind: 'leaves', at: 'center', count: 30, up: 5, spread: 4 }, { kind: 'shake', amp: 0.38, ms: 320 },
-      ];
-    },
-  },
+const EASE: Record<Ease, (k: number) => number> = {
+  i: (k) => k * k * k, o: (k) => 1 - (1 - k) ** 3, l: (k) => k, s: (k) => (k >= 1 ? 1 : 0), m: (k) => k * k * (3 - 2 * k),
 };
+const I: Cell = [0, 0];
+const A = (n: number): Cell => [1, n];
+const C = (n: number): Cell => [2, n];
+const G = (n: number): Cell => [3, n];
+const D = (n: number): Cell => [4, n];
 
-// =====================================================================================================
-// Bộ động tác dùng chung (mỗi kỹ năng ghép tham số riêng → không kỹ năng nào giống hệt kỹ năng nào)
-// =====================================================================================================
+/** Duyệt từng nhịp; `pre` / `post` tự co lại khi nhịp sát nhau để các khoá không giẫm lên nhau. */
+function each(c: Cx, fn: (t: number, i: number, pre: (ms: number) => number, post: (ms: number) => number, isLast: boolean) => Key[]): Key[] {
+  return c.b.flatMap((t, i) => {
+    const before = i ? t - c.b[i - 1] : Infinity;
+    const after = i < c.n - 1 ? c.b[i + 1] - t : Infinity;
+    return fn(t, i, (ms) => t - Math.min(ms, before * 0.55), (ms) => t + Math.min(ms, after * 0.4), i === c.n - 1);
+  });
+}
 
-type PoseFn = (t: ChoreoTime) => ChoreoPose;
+/** bước tiến dần theo nhịp, không vượt quá 4 bước dù chiêu nhiều nhịp */
+const stride = (i: number) => Math.min(4, i);
+const alt = (i: number) => (i % 2 ? -1 : 1);
+
+interface Built { sig: string; keys: Key[] }
+
+function sampler(score: Score) {
+  let built: Built = { sig: '', keys: [] };
+  const keysFor = (beatT: readonly number[]): Key[] => {
+    const sig = beatT.join();
+    if (built.sig === sig) return built.keys;
+    const first = beatT[0];
+    const last = beatT[beatT.length - 1];
+    const body = score({ b: beatT, first, last, n: beatT.length });
+    // luôn mở đầu và khép lại ở tư thế đứng, dù vũ đạo quên
+    const keys = [{ t: first - 1400, f: I } as Key, ...body, { t: last + 460, f: I, e: 'm' } as Key].sort((p, q) => p.t - q.t);
+    let turns = 0;
+    built = { sig, keys: keys.map((k) => { turns = k.spin ?? Math.round(turns); return { ...k, spin: turns }; }) };
+    return built.keys;
+  };
+  const pose = ({ now, beatT, dir }: ChoreoTime): ChoreoPose => {
+    const keys = keysFor(beatT);
+    let i = 0;
+    while (i < keys.length - 1 && keys[i + 1].t <= now) i++;
+    const p = keys[i];
+    const q = keys[Math.min(keys.length - 1, i + 1)];
+    const k = q.t > p.t ? EASE[q.e ?? 'm'](clamp01((now - p.t) / (q.t - p.t))) : 0;
+    const mix = (a: number | undefined, b: number | undefined, d: number) => (a ?? d) + ((b ?? d) - (a ?? d)) * k;
+    const tremble = p.shake ? Math.sin(now / 23) * p.shake : 0;
+    return {
+      sx: Math.max(0.04, mix(p.sx, q.sx, 1)), sy: Math.max(0.04, mix(p.sy, q.sy, 1)), lift: Math.max(0, mix(p.y, q.y, 0)),
+      tilt: -dir * (mix(p.tilt, q.tilt, 0) + tremble), push: mix(p.x, q.x, 0), spin: mix(p.spin, q.spin, 0),
+      side: mix(p.z, q.z, 0), alpha: clamp01(mix(p.a, q.a, 1)),
+    };
+  };
+  const frame = (now: number, beatT: readonly number[]) => {
+    const keys = keysFor(beatT);
+    let cell: Cell = I;
+    for (const k of keys) { if (k.t > now) break; if (k.f) cell = k.f; }
+    return { row: cell[0], frame: cell[1] };
+  };
+  return { pose, frame };
+}
+
+// ===================================================================== bảng màu và hiệu ứng ngắn gọn
+
 type At = 'target' | 'targets' | 'self' | 'center';
+type Spot = 'target' | 'targets' | 'self';
 
-const ELEM = {
-  Verdant: { c: 0x8dffb0, hi: 0xe8fff0, deb: 'leaves' as DebrisStyle },
-  Frost: { c: 0x9fe4ff, hi: 0xf2fdff, deb: 'shards' as DebrisStyle },
-  Solar: { c: 0xffd36a, hi: 0xfff6d6, deb: 'glints' as DebrisStyle },
-  Tide: { c: 0x5fd0ff, hi: 0xdaf6ff, deb: 'droplets' as DebrisStyle },
-  Pyre: { c: 0xff7a3a, hi: 0xffe0a8, deb: 'embers' as DebrisStyle },
-  Astral: { c: 0xc08cff, hi: 0xf3e6ff, deb: 'stars' as DebrisStyle },
-};
-type Elem = keyof typeof ELEM;
-
-const F = {
-  slash: (rot: number, scale: number, color: number, at: At = 'target', height?: number): ChoreoFx =>
-    ({ kind: 'slash', at: at === 'center' ? 'targets' : at, rot, scale, color, height }),
+const fx = {
+  slash: (rot: number, scale: number, color: number, at: Spot = 'target', height?: number): ChoreoFx => ({ kind: 'slash', at, rot, scale, color, height }),
   ring: (size: number, color: number, at: At = 'target', life?: number): ChoreoFx => ({ kind: 'ring', at, size, color, life }),
-  sparks: (count: number, color: number, at: 'target' | 'targets' | 'self' = 'target'): ChoreoFx => ({ kind: 'sparks', at, count, color }),
-  burst: (color: number, at: 'target' | 'targets' | 'self' = 'target', height?: number): ChoreoFx => ({ kind: 'burst', at, color, height }),
+  sparks: (count: number, color: number, at: Spot = 'target'): ChoreoFx => ({ kind: 'sparks', at, count, color }),
+  burst: (color: number, at: Spot = 'target', height?: number): ChoreoFx => ({ kind: 'burst', at, color, height }),
   debris: (style: DebrisStyle, count: number, at: At = 'target', up?: number, spread?: number): ChoreoFx => ({ kind: 'debris', at, style, count, up, spread }),
   motes: (count: number, color: number, rise = 2.5): ChoreoFx => ({ kind: 'motes', at: 'self', count, color, rise }),
   pillar: (color: number, at: 'target' | 'center' = 'target'): ChoreoFx => ({ kind: 'pillar', at, color }),
   shake: (amp: number, ms: number): ChoreoFx => ({ kind: 'shake', amp, ms }),
 };
 
-const P = {
-  /** áp sát, mỗi nhịp một nhát, thân lắc xen kẽ */
-  dash: (o: { lift?: number; tilt?: number; push?: number; spin?: number } = {}): PoseFn => ({ now, approach, beatT, dir }) => {
-    const p = base();
-    p.lift = Math.sin(approach * Math.PI) * (o.lift ?? 0.4) * (approach < 1 ? 1 : 0);
-    p.tilt = dir * 0.18 * Math.sin(approach * Math.PI);
-    if (o.spin && approach < 1) p.spin = approach * o.spin;
-    beatT.forEach((bt, i) => {
-      const k = near(now, bt, 120, 20);
-      if (!k) return;
-      p.tilt = dir * (o.tilt ?? 0.32) * (i % 2 ? -1 : 1) * k;
-      p.push += (o.push ?? 0.32) * k;
-      p.sx = Math.max(p.sx, 1 + 0.14 * k);
-      p.sy = Math.min(p.sy, 1 - 0.08 * k);
-    });
-    return p;
-  },
-  /** đâm thẳng: thân duỗi dài, không lắc */
-  thrust: (reach = 0.6): PoseFn => ({ now, approach, beatT, dir }) => {
-    const p = base();
-    p.lift = Math.sin(approach * Math.PI) * 0.25 * (approach < 1 ? 1 : 0);
-    for (const bt of beatT) {
-      const k = near(now, bt, 110, 30);
-      if (!k) continue;
-      p.push += reach * k; p.sx = Math.max(p.sx, 1 + 0.3 * k); p.sy = Math.min(p.sy, 1 - 0.1 * k); p.tilt = dir * 0.12 * k;
-    }
-    return p;
-  },
-  /** vũ khí nặng: giơ cao trước mỗi nhịp, bổ xuống nén người */
-  heavy: (o: { lift?: number } = {}): PoseFn => ({ now, approach, beatT, dir }) => {
-    const p = base();
-    p.lift = Math.sin(approach * Math.PI) * (o.lift ?? 0.5) * (approach < 1 ? 1 : 0);
-    for (const bt of beatT) {
-      const pre = clamp01((now - (bt - 280)) / 220);
-      if (pre > 0 && now < bt) { p.tilt = -dir * 0.32 * pre; p.sy = 1 + 0.1 * pre; p.lift += 0.25 * pre; }
-      const k = near(now, bt, 120, -30);
-      if (k) { p.tilt = dir * 0.45 * k; p.sy = 1 - 0.18 * k; p.sx = 1 + 0.22 * k; }
-    }
-    return p;
-  },
-  /** húc khiên: lao nặng nề không nhảy, xô mạnh ở nhịp */
-  bash: (): PoseFn => ({ now, approach, beatT, dir }) => {
-    const p = base();
-    p.tilt = dir * 0.25 * Math.sin(approach * Math.PI);
-    p.sx = 1 + 0.08 * Math.sin(approach * Math.PI);
-    for (const bt of beatT) {
-      const k = near(now, bt, 120, 20);
-      if (k) { p.push += 0.7 * k; p.sx = 1 + 0.3 * k; p.sy = 1 - 0.18 * k; }
-    }
-    return p;
-  },
-  /** nhảy cao rồi lao xuống ở nhịp đầu ("first") hoặc nhịp cuối ("last"), chém trên không ở các nhịp giữa */
-  leap: (height: number, at: 'first' | 'last' = 'first'): PoseFn => ({ now, beatT, dir }) => {
-    const p = base();
-    const T = at === 'first' ? beatT[0] : beatT[beatT.length - 1];
-    const start = (at === 'first' ? T : beatT[0]) - 720;
-    const rise = clamp01((now - start) / 420);
-    const plunge = clamp01((now - (T - 170)) / 170);
-    if (now < T) {
-      p.lift = height * (1 - (1 - rise) ** 3) * (1 - plunge);
-      p.tilt = plunge > 0 ? dir * 0.5 : -dir * 0.15 * rise;
-      p.sy = rise > 0 && rise < 1 ? 1.12 : plunge > 0 ? 1.18 : 1;
-      if (at === 'last') beatT.slice(0, -1).forEach((bt, i) => {
-        const k = near(now, bt, 120, 20);
-        if (k) p.tilt = dir * 0.5 * (i % 2 ? -1 : 1) * k;
-      });
-    }
-    const k = near(now, T, 140, -50);
-    if (now >= T && k) { p.sx = 1 + 0.3 * k; p.sy = 1 - 0.25 * k; }
-    return p;
-  },
-  /** bắn tầm xa: lùi người kéo dây / tụ phép, giật lùi đúng lúc đạn rời tay (trước nhịp `flight` ms) */
-  ranged: (o: { draw?: number; recoil?: number; flight?: number; hop?: number } = {}): PoseFn => ({ now, rel, beatT, dir }) => {
-    const p = base();
-    const charge = clamp01((rel + 700) / 450);
-    p.sy = 1 + 0.06 * charge; p.tilt = -dir * (o.draw ?? 0.1) * charge; p.push = -0.18 * charge;
-    if (o.hop) p.lift = o.hop * Math.sin(clamp01((rel + 700) / 500) * Math.PI);
-    for (const bt of beatT) {
-      const k = near(now, bt - (o.flight ?? 400), 110, -40);
-      if (k) { p.push -= (o.recoil ?? 0.28) * k; p.sx = 1 + 0.1 * k; p.tilt = -dir * 0.2 * k; }
-    }
-    return p;
-  },
-  /** niệm phép tại chỗ: lơ lửng nhẹ, mỗi nhịp một nhịp đập */
-  cast: (o: { float?: number } = {}): PoseFn => ({ now, rel, beatT, dir }) => {
-    const p = base();
-    const k0 = clamp01((rel + 700) / 500);
-    p.sy = 1 + 0.06 * k0; p.lift = (o.float ?? 0.3) * k0 + Math.sin(now / 160) * 0.05 * k0;
-    for (const bt of beatT) {
-      const k = near(now, bt, 140, 40);
-      if (k) { p.sx = 1 + 0.1 * k; p.lift += 0.2 * k; p.tilt = dir * 0.1 * k; }
-    }
-    return p;
-  },
-  /** xoay tròn tại chỗ suốt đòn */
-  whirl: (turns: number, lift = 0.3): PoseFn => ({ now, rel, beatT }) => {
-    const p = base();
-    const span = beatT[beatT.length - 1] - beatT[0] + 600;
-    const t = clamp01((rel + 300) / span);
-    p.spin = t * turns;
-    p.lift = Math.sin(t * Math.PI) * lift;
-    return p;
-  },
-  /** biến mất rồi hiện ra sau lưng mục tiêu */
-  vanish: (): PoseFn => ({ now, beatT, dir }) => {
-    const p = base();
-    const b0 = beatT[0];
-    const fade = clamp01((now - (b0 - 320)) / 160);
-    const back = clamp01((now - (b0 - 80)) / 80);
-    if (now < b0 - 80) p.sx = Math.max(0.04, 1 - fade);
-    else if (now < b0 + 40) { p.sx = Math.max(0.04, back); p.push = 0.9; }
-    beatT.forEach((bt, i) => {
-      const k = near(now, bt, 110, 20);
-      if (k) { p.tilt = dir * 0.35 * (i % 2 ? -1 : 1) * k; p.push += 0.3 * k; }
-    });
-    return p;
-  },
-  /** Tụ Lực (chung): run người gồng sức rồi bung một đòn (cận chiến nhảy bổ / tầm xa bắn) */
-  charge: (melee: boolean): PoseFn => ({ now, rel, beatT, dir }) => {
-    const p = base();
-    const b0 = beatT[0];
-    const charge = clamp01((rel + 900) / 640);
-    if (rel < -260) {
-      p.sx = 1 + 0.18 * charge; p.sy = 1 - 0.16 * charge;
-      p.tilt = Math.sin(now / 24) * 0.05 * charge - dir * 0.1 * charge;
-      return p;
-    }
-    if (melee) {
-      const k = clamp01((now - (b0 - 260)) / 260);
-      if (k < 1) { p.lift = 2.2 * Math.sin(k * Math.PI * 0.85); p.tilt = dir * (k < 0.6 ? -0.25 : 0.55); p.sy = 1.15; }
-    } else {
-      const k = near(now, b0 - 400, 140, -40);
-      p.push = -0.5 * k; p.tilt = -dir * 0.3 * k;
-    }
-    const slam = near(now, b0, 120, -30);
-    if (slam && melee) { p.sy = 1 - 0.22 * slam; p.sx = 1 + 0.26 * slam; p.lift = 0; }
-    return p;
-  },
-  /** Bộc Phát (chung): mỗi nhịp nhún người phát một sóng */
-  surge: (): PoseFn => ({ now, beatT, dir }) => {
-    const p = base();
-    beatT.forEach((bt, i) => {
-      const k = near(now, bt, 160, 60);
-      if (!k) return;
-      p.lift = Math.max(p.lift, 0.55 * k); p.push += 0.25 * k;
-      p.sy = Math.max(p.sy, 1 + 0.1 * k); p.tilt = dir * 0.22 * (i % 2 ? -1 : 1) * k;
-    });
-    return p;
-  },
-};
+const PAL = {
+  gustave_blade: { c: 0x8dffb0, hi: 0xe8fff0, deb: 'leaves' },
+  celine_prism: { c: 0xffc94a, hi: 0xfff3cf, deb: 'glints' },
+  bastian_aegis: { c: 0xf0813a, hi: 0xffd9a0, deb: 'embers' },
+  lyra_frostbow: { c: 0x9fe4ff, hi: 0xf2fdff, deb: 'shards' },
+  kestrel_dune: { c: 0xe8bd62, hi: 0xfff0c0, deb: 'glints' },
+  nereus_tide: { c: 0x46c2d8, hi: 0xd6f8ff, deb: 'droplets' },
+  corvus_night: { c: 0x8a4fd0, hi: 0xd8b8ff, deb: 'stars' },
+  ignis_valkyrie: { c: 0xff6a2a, hi: 0xffd98a, deb: 'embers' },
+  marina_abyss: { c: 0x6c9cf0, hi: 0xffd0e6, deb: 'droplets' },
+  aurelia_eclipse: { c: 0xffc24a, hi: 0xfff6d6, deb: 'glints' },
+  seraph_glacier: { c: 0xa9d6f5, hi: 0xffffff, deb: 'shards' },
+  lumina_chrono: { c: 0xb484e6, hi: 0xf3e6ff, deb: 'stars' },
+  jung_afterglow: { c: 0xff9a2e, hi: 0xfff0c0, deb: 'embers' },
+} as const;
+type HeroId = keyof typeof PAL;
 
-/** Tụ Lực + Bộc Phát chung cho mọi anh hùng, đổi màu / mảnh vụn theo nguyên tố và kiểu vũ khí. */
-function commonKit(heroId: string, el: Elem, melee: boolean): Record<string, SkillChoreo> {
-  const E = ELEM[el];
+interface Move {
+  close: boolean;
+  keys: Score;
+  emit?: SkillChoreo['emit'];
+  hit: (i: number, n: number, last: boolean) => ChoreoFx[];
+  shot?: ChoreoProjectile;
+  sfx?: StrikeSfxKind;
+}
+
+/** Gói một chiêu: khoá hình → tư thế + khung sprite, thêm tiếng vũ khí ở mỗi nhịp. */
+function act(heroId: HeroId, skillId: string, m: Move): SkillChoreo {
+  const s = sampler(m.keys);
+  const big = skillId.includes('_ult_');
   return {
-    [`${heroId}_focus`]: {
-      close: melee,
-      pose: P.charge(melee),
-      emit: ({ rel }) => (rel < -260 ? [F.motes(3, E.c, 3.2), F.debris(E.deb, 1, 'self', 2, 0.5)] : []),
-      projectile: melee ? undefined : { color: E.hi, size: 0.95, arc: 0.4, flight: 400 },
-      impact: () => [F.slash(-Math.PI / 2 + 0.15, 2.4, E.hi), F.ring(3, E.hi), F.ring(5.5, E.c, 'target', 520),
-        F.sparks(22, E.hi), F.debris(E.deb, 16, 'target', 3.5), F.shake(0.3, 240)],
-    },
-    [`${heroId}_surge`]: {
-      close: false,
-      pose: P.surge(),
-      emit: ({ rel }) => (rel > -400 ? [F.debris(E.deb, 2, 'self', 1.5, 1.6)] : []),
-      impact: (i) => [F.ring(10, E.c, 'self', 360), F.burst(E.hi, 'targets'), F.debris(E.deb, 6, 'targets', 2),
-        ...(i === 2 ? [F.shake(0.16, 140)] : [])],
-    },
+    cues: (beats) => skillCues(skillId, beats),
+    cell: (now, beatT) => skillCell(skillId, now, beatT),
+    recoil: (beat, count) => skillRecoil(heroId, big, beat, count),
+    hitStopMs: (beat, count) => skillHitStop(heroId, big, beat, count),
+    close: m.close, pose: s.pose, frame: s.frame, emit: m.emit, projectile: m.shot, sfx: m.sfx,
+    impact: (i, n) => { playHeroStrike(heroId, m.sfx); return m.hit(i, n, i === n - 1); },
   };
 }
 
-// =====================================================================================================
-// SE OK (lyra_frostbow) — Trường Cung Băng Tinh, Phá Thế hệ Băng. Vũ đạo làm tay, tỉ mỉ từng nhịp.
-// =====================================================================================================
-const ICE = 0x9fe4ff;
-const ICE_HI = 0xf2fdff;
-const ICE_DEEP = 0x5fb8ff;
-
-const SE_OK: Record<string, SkillChoreo> = {
-  // Tên Băng Xuyên Gió: đứng tấn, kéo căng dây, 2 mũi tên thẳng tắp — mỗi phát giật vai ra sau
-  lyr_basic: {
-    close: false,
-    pose: P.ranged({ draw: 0.14, recoil: 0.3, flight: 300 }),
-    projectile: { color: ICE_HI, size: 0.38, arc: 0.25, flight: 300 },
-    emit: ({ rel }) => (rel > -500 && rel < 0 ? [F.motes(1, ICE, 1.4)] : []),
-    impact: (i) => [F.burst(ICE_HI), F.debris('shards', 6), F.ring(i ? 1.6 : 1.1, ICE)],
-  },
-  // Tam Tinh Hàn Tiễn: bật lùi một bước giữa không trung, xả 3 mũi tên băng liên hoàn, mũi sau to hơn mũi trước
-  lyr_triple_icicle: {
-    close: false,
-    pose: ({ now, rel, beatT, dir }) => {
-      const p = base();
-      const hop = clamp01((rel + 760) / 420);
-      p.lift = Math.sin(hop * Math.PI) * 0.9;
-      p.push = -0.7 * smooth(hop);
-      p.tilt = -dir * 0.16 * Math.sin(hop * Math.PI);
-      beatT.forEach((bt, i) => {
-        const k = near(now, bt - 300, 100, -40);
-        if (k) { p.push -= 0.25 * k; p.tilt = -dir * (0.18 + i * 0.06) * k; p.sx = 1 + 0.08 * k; }
-      });
-      if (rel > -340) p.lift = Math.max(p.lift, 0.35 * Math.sin(clamp01((rel + 340) / (beatT[2] - beatT[0] + 340)) * Math.PI));
-      return p;
-    },
-    projectile: { color: ICE_HI, size: 0.45, arc: 0.35, flight: 300 },
-    emit: ({ rel }) => (rel < -300 ? [F.debris('shards', 1, 'self', 0.6, 0.4)] : []),
-    impact: (i, n) => i < n - 1
-      ? [F.burst(ICE_HI), F.debris('shards', 7 + i * 3), F.slash(0.4 - i * 0.8, 0.8 + i * 0.2, ICE)]
-      : [F.burst(ICE_HI), F.pillar(ICE), F.ring(2.6, ICE_HI), F.ring(4, ICE_DEEP, 'target', 520), F.debris('shards', 18, 'target', 3), F.shake(0.18, 160)],
-  },
-  // Mưa Tuyết Phủ Đỉnh: ngửa người bắn một mũi lên trời → mưa băng rơi khắp phe địch 2 đợt
-  lyr_hail_volley: {
-    close: false,
-    pose: ({ now, rel, beatT, dir }) => {
-      const p = base();
-      const aim = clamp01((rel + 900) / 380);
-      p.tilt = -dir * 0.42 * aim; p.sy = 1 + 0.1 * aim; p.push = -0.2 * aim;
-      const shot = near(now, beatT[0] - 650, 120, -40);
-      if (shot) { p.lift = 0.4 * shot; p.tilt = -dir * 0.6 * shot; }
-      if (now > beatT[0] - 560) { p.tilt *= 0.4; p.sy = 1 + 0.04; }
-      return p;
-    },
-    projectile: { color: ICE_HI, size: 0.5, arc: 0, flight: 520, sky: true, all: true },
-    emit: ({ rel, now, beatT }) => (rel > -700 && now < beatT[beatT.length - 1] ? [F.debris('shards', 2, 'center', 0.2, 3.2)] : []),
-    impact: (i) => [F.burst(ICE_HI, 'targets'), F.ring(1.8 + i, ICE, 'targets'), F.debris('shards', 8, 'targets', 2.2),
-      ...(i === 1 ? [F.shake(0.16, 150)] : [])],
-  },
-  // Tuyệt Độ Không Gian Tiễn (tối thượng): vọt lên trời, thời gian như đông cứng, 2 mũi tên bắn xuống,
-  // mũi thứ ba là "độ không tuyệt đối" — cột băng khổng lồ đóng băng mục tiêu, Se Ok đáp xuống nhẹ nhàng
-  lyr_ult_zero_arrow: {
-    close: false,
-    pose: ({ now, rel, beatT, dir }) => {
-      const p = base();
-      const [b0, b1, b2] = beatT;
-      if (rel < -620) {
-        const k = smooth(clamp01((rel + 1100) / 480));
-        p.sx = 1 + 0.16 * k; p.sy = 1 - 0.16 * k; p.tilt = Math.sin(now / 28) * 0.03 * k;
-        return p;
-      }
-      const rise = clamp01((now - (b0 - 620)) / 380);
-      p.lift = 3.4 * (1 - (1 - rise) ** 3) + Math.sin(now / 200) * 0.08 * rise;
-      p.tilt = -dir * 0.22 * rise; // ngắm chúc xuống
-      for (const bt of [b0, b1]) {
-        const k = near(now, bt - 300, 100, -40);
-        if (k) { p.tilt = -dir * 0.4 * k; p.sx = 1 + 0.1 * k; p.push -= 0.2 * k; }
-      }
-      const zero = near(now, b2 - 300, 160, -60);
-      if (zero) { p.sx = 1 + 0.18 * zero; p.sy = 1 - 0.1 * zero; p.tilt = -dir * 0.55 * zero; }
-      const land = clamp01((now - b2) / 380);
-      if (land > 0) p.lift *= 1 - smooth(land);
-      return p;
-    },
-    projectile: { color: ICE_HI, size: 0.6, arc: -0.6, flight: 300 },
-    emit: ({ rel, now, beatT }) => {
-      if (rel < -620) return [F.motes(3, ICE, 3.6), F.ring(2, ICE, 'self', 300)];
-      if (now < beatT[2]) return [F.debris('shards', 2, 'self', 0.3, 1.2)];
-      return [];
-    },
-    impact: (i, n) => i < n - 1
-      ? [F.burst(ICE_HI), F.debris('shards', 10), F.ring(1.8, ICE), F.shake(0.12, 110)]
-      : [F.pillar(ICE_HI), F.pillar(ICE_DEEP), F.ring(3, ICE_HI), F.ring(6, ICE, 'target', 640), F.ring(9, ICE_DEEP, 'target', 820),
-        F.sparks(26, ICE_HI), F.debris('shards', 30, 'target', 4.5, 1.4), F.shake(0.36, 320)],
-  },
-  ...commonKit('lyra_frostbow', 'Frost', false),
-};
-
-// =====================================================================================================
-// 10 anh hùng còn lại — mỗi kỹ năng một tổ hợp động tác + đạn + hiệu ứng riêng theo vũ khí và nguyên tố
-// =====================================================================================================
-const S = ELEM.Solar, Py = ELEM.Pyre, Ti = ELEM.Tide, As = ELEM.Astral, Fr = ELEM.Frost;
-
-const OTHERS: Record<string, SkillChoreo> = {
-  // ---------------- Karen (celine_prism) · Trượng Cọ Quang Phổ · Nhật Quang
-  cel_basic: { close: false, pose: P.cast({ float: 0.2 }), projectile: { color: S.hi, size: 0.42, arc: 1.1, flight: 360 },
-    impact: () => [F.burst(S.hi), F.debris('glints', 8), F.slash(0.9, 0.9, S.c)] },
-  cel_sun_brand: { close: false, pose: P.cast({ float: 0.45 }),
-    emit: ({ rel }) => (rel > -600 && rel < 300 ? [F.ring(1.4, S.c, 'target', 260), F.motes(1, S.c, 2)] : []),
-    impact: (i) => [F.pillar(i ? S.hi : S.c), F.ring(2 + i, S.c), F.debris('glints', 10, 'target', 2.5), F.shake(0.1 + i * 0.06, 120)] },
-  ...commonKit('celine_prism', 'Solar', false),
-
-  // ---------------- Park (bastian_aegis) · Khiên Tháp Lò Rèn · Dung Nham
-  bas_basic: { close: true, pose: P.bash(), impact: () => [F.burst(Py.hi), F.ring(1.8, Py.c), F.debris('embers', 8), F.shake(0.16, 130)] },
-  bas_anvil_crush: { close: true, pose: P.leap(1.4, 'first'),
-    emit: ({ approach }) => (approach > 0 && approach < 1 ? [F.debris('embers', 1, 'self', 1, 0.5)] : []),
-    impact: (i) => [F.slash(-Math.PI / 2, 1.6 + i * 0.4, Py.hi), F.ring(2.4 + i * 1.2, Py.c), F.debris('embers', 12, 'target', 3), F.shake(0.18 + i * 0.08, 170)] },
-  bas_ult_bastion: { close: false,
-    pose: ({ now, beatT, dir }) => { // dậm khiên 3 lần, mỗi lần một sóng lửa lan về phía địch
-      const p = base();
-      beatT.forEach((bt) => {
-        const up = clamp01((now - (bt - 300)) / 220);
-        if (up > 0 && now < bt) { p.lift = Math.sin(up * Math.PI * 0.9) * 1.1; p.sy = 1.1; }
-        const k = near(now, bt, 120, -30);
-        if (k) { p.sy = 1 - 0.24 * k; p.sx = 1 + 0.28 * k; p.tilt = dir * 0.1 * k; }
-      });
-      return p;
-    },
-    emit: () => [F.debris('embers', 2, 'self', 2, 1.4)],
-    impact: (i, n) => [F.ring(6 + i * 3, Py.c, 'self', 420), F.burst(Py.hi, 'targets'), F.debris('embers', 8, 'targets', 3),
-      ...(i === n - 1 ? [F.pillar(Py.hi, 'center'), F.ring(5, Py.hi, 'center'), F.shake(0.34, 300)] : [F.shake(0.18, 140)])] },
-  ...commonKit('bastian_aegis', 'Pyre', true),
-
-  // ---------------- Kai (kestrel_dune) · Song Đao Trăng Khuyết · Nhật Quang
-  kes_basic: { close: true, pose: P.dash({ lift: 0.25, tilt: 0.4, push: 0.4 }),
-    impact: (i) => [F.slash(i ? -0.6 : 0.6, 0.9, S.c), F.slash(i ? -0.2 : 0.2, 0.7, S.hi), F.debris('glints', 5)] },
-  kes_sand_flurry: { close: true, pose: P.dash({ lift: 0.45, tilt: 0.55, push: 0.55, spin: 2 }),
-    emit: () => [F.debris('glints', 1, 'self', 0.8, 1)],
-    impact: (i, n) => [F.slash([0.3, -0.9, 1.2, -1.6][i % 4], 1 + i * 0.12, i === n - 1 ? S.hi : S.c),
-      F.debris('glints', 6), ...(i === n - 1 ? [F.ring(2.6, S.hi), F.shake(0.2, 150)] : [])] },
-  kes_ult_golden_fang: { close: true,
-    pose: ({ now, approach, beatT, dir }) => { // lướt zigzag xuyên đội hình địch, mỗi nhịp một nanh vàng
-      const p = base();
-      p.lift = Math.sin(approach * Math.PI) * 0.6 * (approach < 1 ? 1 : 0);
-      p.spin = approach < 1 ? approach * 2 : 0;
-      beatT.forEach((bt, i) => {
-        const k = near(now, bt, 150, 30);
-        if (k) { p.push += (i % 2 ? -1.2 : 1.4) * k; p.tilt = dir * 0.6 * (i % 2 ? -1 : 1) * k; p.sx = 1 + 0.3 * k; p.lift = 0.4 * k; }
-      });
-      return p;
-    },
-    emit: () => [F.debris('glints', 2, 'self', 1, 1.4)],
-    impact: (i, n) => [F.slash(i % 2 ? -0.8 : 0.8, 1.8, S.hi, 'targets'), F.debris('glints', 6, 'targets'),
-      ...(i === n - 1 ? [F.ring(8, S.c, 'center', 600), F.burst(S.hi, 'targets'), F.shake(0.3, 260)] : [F.shake(0.12, 100)])] },
-  ...commonKit('kestrel_dune', 'Solar', true),
-
-  // ---------------- Nerio (nereus_tide) · Đàn Hạc San Hô · Thủy Triều
-  ner_basic: { close: false, pose: P.cast({ float: 0.25 }), projectile: { color: Ti.hi, size: 0.4, arc: 1.4, flight: 420 },
-    impact: () => [F.burst(Ti.hi), F.debris('droplets', 8), F.ring(1.3, Ti.c)] },
-  ner_riptide_chord: { close: false, pose: P.cast({ float: 0.35 }),
-    emit: () => [F.ring(1.5, Ti.c, 'self', 300)],
-    impact: (i) => [F.ring(9 + i * 2, Ti.c, 'self', 420), F.debris('droplets', 8, 'targets', 2.4), F.burst(Ti.hi, 'targets'), F.shake(0.12, 120)] },
-  ...commonKit('nereus_tide', 'Tide', false),
-
-  // ---------------- Corvin (corvus_night) · Lưỡi Hái Nguyệt Ảnh · Tinh Tú
-  cor_basic: { close: true, pose: P.heavy({ lift: 0.35 }),
-    impact: (i) => [F.slash(i ? 2.6 : 0.5, 1.4, As.c), F.debris('stars', 6)] },
-  cor_umbra_mark: { close: true, pose: P.vanish(),
-    impact: (i) => [F.slash(i ? -1 : 1, 1.3, As.hi), F.ring(1.6 + i, As.c), F.debris('stars', 8), ...(i ? [F.pillar(As.c)] : [])] },
-  cor_reaper_arc: { close: false, pose: P.whirl(3, 0.4),
-    emit: () => [F.debris('stars', 1, 'self', 0.6, 1.6)],
-    impact: (i) => [F.slash(i * 2.1, 1.7, As.c, 'targets'), F.ring(7, As.c, 'self', 360), F.debris('stars', 6, 'targets'), F.shake(0.12, 110)] },
-  cor_ult_abyss_Bell: { close: false,
-    pose: ({ now, rel, beatT, dir }) => { // bay lên, mỗi nhịp một hồi chuông — hồi cuối nện cả quả chuông bóng tối
-      const p = base();
-      const rise = clamp01((rel + 700) / 500);
-      p.lift = 2.2 * smooth(rise) + Math.sin(now / 180) * 0.1 * rise;
-      beatT.forEach((bt, i) => {
-        const k = near(now, bt, 130, 40);
-        if (k) { p.tilt = dir * 0.4 * (i % 2 ? -1 : 1) * k; p.sx = 1 + 0.16 * k; }
-      });
-      const fall = clamp01((now - beatT[beatT.length - 1]) / 360);
-      if (fall > 0) p.lift *= 1 - smooth(fall);
-      return p;
-    },
-    emit: () => [F.motes(2, As.c, 3), F.debris('stars', 1, 'center', 0.4, 3)],
-    impact: (i, n) => i < n - 1
-      ? [F.ring(2 + i, As.c), F.burst(As.hi), F.debris('stars', 8), F.shake(0.12, 110)]
-      : [F.pillar(As.hi), F.pillar(As.c), F.ring(4, As.hi), F.ring(8, As.c, 'target', 700), F.sparks(24, As.hi), F.debris('stars', 24, 'target', 4), F.shake(0.36, 320)] },
-  ...commonKit('corvus_night', 'Astral', true),
-
-  // ---------------- Rhea (ignis_valkyrie) · Trường Thương Dung Nham · Dung Nham
-  ign_basic: { close: true, pose: P.thrust(0.7),
-    impact: () => [F.slash(0, 1.1, Py.hi), F.debris('embers', 7), F.burst(Py.c)] },
-  ign_magma_dive: { close: true, pose: P.leap(2.6, 'first'),
-    emit: ({ rel }) => (rel > -700 ? [F.debris('embers', 2, 'self', -0.5, 0.6)] : []),
-    impact: (i) => i === 0
-      ? [F.slash(-Math.PI / 2, 1.8, Py.hi), F.ring(3, Py.c), F.shake(0.22, 170)]
-      : [F.pillar(Py.c), F.ring(5, Py.hi, 'target', 520), F.debris('embers', 18, 'target', 4), F.shake(0.18, 140)] },
-  ign_cinder_sweep: { close: false, pose: P.whirl(2, 0.25),
-    impact: (i) => [F.slash(i ? -2.4 : 0.6, 1.9, Py.c, 'targets'), F.ring(8, Py.c, 'self', 380), F.debris('embers', 8, 'targets', 2)] },
-  ign_ult_valkyrie_star: { close: false, pose: P.leap(3.6, 'last'),
-    projectile: { color: Py.hi, size: 0.7, arc: 0, flight: 380, sky: true, all: true },
-    emit: () => [F.debris('embers', 2, 'self', -0.4, 1)],
-    impact: (i, n) => i < n - 1
-      ? [F.burst(Py.hi, 'targets'), F.ring(2, Py.c, 'targets'), F.debris('embers', 6, 'targets', 2.5), F.shake(0.12, 100)]
-      : [F.pillar(Py.hi, 'center'), F.ring(4, Py.hi, 'center'), F.ring(9, Py.c, 'center', 700), F.debris('embers', 26, 'center', 5, 3), F.shake(0.38, 320)] },
-  ...commonKit('ignis_valkyrie', 'Pyre', true),
-
-  // ---------------- Mara (marina_abyss) · Roi Nước Xoáy Sâu · Thủy Triều
-  mar_basic: { close: true, pose: P.dash({ lift: 0.2, tilt: 0.5, push: 0.15 }),
-    impact: (i) => [F.slash(i ? 2.8 : 0.2, 1.5, Ti.c), F.debris('droplets', 8)] },
-  mar_vortex_bind: { close: false, pose: P.cast({ float: 0.2 }),
-    emit: ({ rel }) => (rel > -500 ? [F.ring(2.6, Ti.c, 'target', 300)] : []),
-    impact: (i) => [F.ring(3.2 - i * 0.8, Ti.hi), F.debris('droplets', 8, 'target', 1.5), F.burst(Ti.c), ...(i === 2 ? [F.shake(0.16, 140)] : [])] },
-  mar_abyss_geyser: { close: false, pose: P.cast({ float: 0.15 }),
-    impact: (i) => [F.pillar(i ? Ti.hi : Ti.c, 'target'), F.debris('droplets', 14, 'targets', 5, 0.8), F.ring(2.4, Ti.c, 'targets'), F.shake(0.16, 140)] },
-  mar_ult_maelstrom: { close: false, pose: P.whirl(4, 0.6),
-    emit: () => [F.debris('droplets', 2, 'center', 2, 3), F.ring(3, Ti.c, 'center', 300)],
-    impact: (i, n) => i < n - 1
-      ? [F.ring(5 + i * 2, Ti.c, 'center', 500), F.burst(Ti.hi, 'targets'), F.debris('droplets', 8, 'targets', 3), F.shake(0.14, 120)]
-      : [F.pillar(Ti.hi, 'center'), F.ring(12, Ti.c, 'center', 800), F.debris('droplets', 30, 'center', 5, 3), F.shake(0.36, 320)] },
-  ...commonKit('marina_abyss', 'Tide', true),
-
-  // ---------------- Aurelia (aurelia_eclipse) · Đại Kiếm Khải Huyền · Nhật Quang
-  aur_basic: { close: true, pose: P.heavy({ lift: 0.6 }),
-    impact: (i) => [F.slash(i ? -0.3 : 0.3, 1.6, S.hi), F.ring(2, S.c), F.debris('glints', 8), F.shake(0.16, 130)] },
-  aur_solar_cleave: { close: true, pose: P.leap(1.6, 'last'),
-    impact: (i, n) => [F.slash([0.5, -0.5, -Math.PI / 2][i] ?? 0, 1.5 + i * 0.4, S.hi),
-      ...(i === n - 1 ? [F.pillar(S.hi), F.ring(4, S.c), F.shake(0.26, 220)] : [F.debris('glints', 8)])] },
-  aur_eclipse_nova: { close: false, pose: P.cast({ float: 1 }),
-    emit: () => [F.motes(2, S.c, 2.5)],
-    impact: (i) => [F.ring(8 + i * 2, S.c, 'self', 460), F.burst(S.hi, 'targets'), F.debris('glints', 8, 'targets', 2), F.shake(0.14, 120)] },
-  aur_ult_judgement: { close: false, pose: P.cast({ float: 1.6 }),
-    projectile: { color: S.hi, size: 1, arc: 0, flight: 420, sky: true, all: true },
-    emit: () => [F.motes(3, S.c, 3.5)],
-    impact: (i, n) => i < n - 1
-      ? [F.burst(S.hi, 'targets'), F.ring(2.4, S.c, 'targets'), F.debris('glints', 8, 'targets', 3), F.shake(0.14, 120)]
-      : [F.pillar(S.hi, 'center'), F.pillar(S.c, 'center'), F.ring(5, S.hi, 'center'), F.ring(11, S.c, 'center', 800),
-        F.sparks(24, S.hi, 'targets'), F.debris('glints', 30, 'center', 5, 3), F.shake(0.4, 340)] },
-  ...commonKit('aurelia_eclipse', 'Solar', true),
-
-  // ---------------- Soren (seraph_glacier) · Thánh Kiếm Vĩnh Băng · Hàn Băng
-  ser_basic: { close: true, pose: P.dash({ lift: 0.3, tilt: 0.3, push: 0.35 }),
-    impact: (i) => [F.slash(i ? -0.4 : 0.9, 1.2, Fr.hi), F.debris('shards', 7)] },
-  ser_shatter_lance: { close: false, pose: P.ranged({ draw: 0.25, recoil: 0.45, flight: 380 }),
-    projectile: { color: Fr.hi, size: 0.75, arc: 0.5, flight: 380 },
-    impact: (i, n) => [F.burst(Fr.hi), F.debris('shards', 10 + i * 4), ...(i === n - 1 ? [F.pillar(Fr.hi), F.ring(3.6, Fr.c), F.shake(0.22, 180)] : [F.ring(1.6, Fr.c)])] },
-  ser_ult_eternal_winter: { close: false, pose: P.cast({ float: 0.9 }),
-    emit: () => [F.debris('shards', 2, 'center', 0.2, 4), F.ring(2.4, Fr.c, 'self', 320)],
-    impact: (i, n) => i < n - 1
-      ? [F.pillar(Fr.c, 'target'), F.ring(4 + i * 3, Fr.c, 'center', 600), F.debris('shards', 8, 'targets', 3), F.shake(0.14, 120)]
-      : [F.pillar(Fr.hi, 'center'), F.ring(12, Fr.hi, 'center', 900), F.burst(Fr.hi, 'targets'), F.debris('shards', 30, 'center', 5, 3), F.shake(0.38, 320)] },
-  ...commonKit('seraph_glacier', 'Frost', true),
-
-  // ---------------- Luma (lumina_chrono) · Tinh Cầu Cực Quang · Tinh Tú
-  lum_basic: { close: false, pose: P.cast({ float: 0.4 }), projectile: { color: As.hi, size: 0.45, arc: 0.9, flight: 380 },
-    impact: () => [F.burst(As.hi), F.debris('stars', 8), F.ring(1.4, As.c)] },
-  lum_starfall_prism: { close: false, pose: P.cast({ float: 0.8 }),
-    projectile: { color: As.hi, size: 0.6, arc: 0, flight: 460, sky: true, all: true },
-    emit: () => [F.debris('stars', 2, 'center', 0.3, 3.4)],
-    impact: (i, n) => [F.burst(As.hi, 'targets'), F.ring(2 + i * 0.6, As.c, 'targets'), F.debris('stars', 8, 'targets', 2.5),
-      ...(i === n - 1 ? [F.shake(0.2, 180)] : [])] },
-  ...commonKit('lumina_chrono', 'Astral', false),
-};
-
-// =====================================================================================================
-// Jung (jung_afterglow) · SSS · Hanbit Katana + cước Taekwondo · cam rạng đông
-// =====================================================================================================
-const JG = { c: 0xff9a2e, hi: 0xfff0c0, ember: 0xff6a1a, gold: 0xffd76a };
-
-/** Rút kiếm iai (nhịp 1) → xoay gót đá móc (nhịp 2) → bổ gót từ trên xuống (nhịp 3). */
-const jungDrawKick: PoseFn = ({ now, approach, beatT, dir }) => {
-  const p = base();
-  p.lift = Math.sin(approach * Math.PI) * 0.3 * (approach < 1 ? 1 : 0);
-  p.tilt = -dir * 0.22 * Math.sin(approach * Math.PI); // cúi thấp lướt tới, tay đặt chuôi kiếm
-  const [b0, b1, b2] = beatT;
-  const draw = near(now, b0, 110, 30);
-  if (draw) { p.push += 0.75 * draw; p.sx = 1 + 0.34 * draw; p.sy = 1 - 0.14 * draw; p.tilt = dir * 0.2 * draw; }
-  if (b1 !== undefined) {
-    const t = clamp01((now - (b1 - 220)) / 340);
-    if (t > 0 && t < 1) { p.spin = t; p.lift = Math.max(p.lift, 0.55 * Math.sin(t * Math.PI)); p.push += 0.25; }
-  }
-  if (b2 !== undefined) {
-    const rise = clamp01((now - (b2 - 360)) / 240);
-    if (now < b2 && rise > 0) { p.lift = Math.max(p.lift, 1.25 * Math.sin(rise * Math.PI * 0.5)); p.tilt = -dir * 0.3 * rise; p.sy = 1.12; }
-    const slam = near(now, b2, 120, -30);
-    if (slam && now >= b2) { p.lift = 0; p.sy = 1 - 0.24 * slam; p.sx = 1 + 0.3 * slam; p.tilt = dir * 0.4 * slam; }
-  }
-  return p;
-};
-
-/** Tàn ảnh: chớp biến mất / hiện ra zig-zag qua lại mục tiêu, mỗi nhịp một vệt chém. */
-const jungAfterimage: PoseFn = ({ now, approach, beatT, dir }) => {
-  const p = base();
-  p.lift = Math.sin(approach * Math.PI) * 0.2 * (approach < 1 ? 1 : 0);
-  beatT.forEach((bt, i) => {
-    const blink = near(now, bt - 70, 60);
-    if (blink) p.sx = Math.max(0.05, 1 - blink * 0.95); // chớp mất
-    const k = near(now, bt, 100, 10);
-    if (!k) return;
-    const side = i % 2 ? -1 : 1;
-    p.push += (0.55 + 0.25 * side) * k;
-    p.tilt = dir * 0.5 * side * k;
-    p.lift = Math.max(p.lift, (i === beatT.length - 1 ? 0.6 : 0.15) * k);
-    p.sx = Math.max(p.sx, 1 + 0.25 * k); p.sy = Math.min(p.sy, 1 - 0.1 * k);
-  });
-  return p;
-};
-
-/** Seoul Daybreak: vọt lên trời (vừa bay vừa chém 5 nhát) → bổ gót sấm rền xuống ở nhịp cuối. */
-const jungDaybreak: PoseFn = ({ now, rel, beatT, dir }) => {
-  const p = base();
-  const last = beatT[beatT.length - 1];
-  const crouch = clamp01((rel + 760) / 300);
-  const rise = clamp01((rel + 460) / 380);
-  const plunge = clamp01((now - (last - 200)) / 200);
-  if (rel < -460) { p.sx = 1 + 0.16 * crouch; p.sy = 1 - 0.2 * crouch; p.tilt = Math.sin(now / 22) * 0.04 * crouch; return p; }
-  if (now < last) {
-    p.lift = 3.4 * (1 - (1 - rise) ** 3) * (1 - plunge) + Math.sin(now / 140) * 0.08;
-    p.sy = plunge > 0 ? 1.25 : 1.05;
-    p.tilt = plunge > 0 ? dir * 0.6 : 0;
-    beatT.slice(0, -1).forEach((bt, i) => {
-      const k = near(now, bt, 110, 10);
-      if (k) { p.tilt = dir * 0.55 * (i % 2 ? -1 : 1) * k; p.spin = (i % 2 ? -0.12 : 0.12) * k; p.sx = 1 + 0.2 * k; }
-    });
-  }
-  const k = near(now, last, 160, -60);
-  if (now >= last && k) { p.sx = 1 + 0.4 * k; p.sy = 1 - 0.3 * k; }
-  return p;
-};
-
-const JUNG: Record<string, SkillChoreo> = {
-  jung_basic: { close: true, pose: jungDrawKick,
-    emit: ({ approach }) => (approach > 0 && approach < 1 ? [F.motes(1, JG.c, 0.6)] : []),
-    impact: (i) => [
-      [F.slash(0.05, 1.9, JG.hi), F.slash(0.05, 1.5, JG.c), F.sparks(10, JG.hi), F.shake(0.1, 90)],
-      [F.slash(2.6, 1.6, JG.c), F.ring(2.2, JG.c), F.debris('embers', 8)],
-      [F.slash(-Math.PI / 2, 1.8, JG.hi), F.ring(3, JG.gold), F.burst(JG.c), F.debris('glints', 10, 'target', 2.5), F.shake(0.2, 160)],
-    ][i % 3] },
-  jung_afterimage: { close: true, pose: jungAfterimage,
-    emit: () => [F.motes(2, JG.c, 0.4), F.debris('embers', 1, 'self', 0.3, 0.8)],
-    impact: (i, n) => i < n - 1
-      ? [F.slash(i % 2 ? 2.4 : 0.75, 1.6, i % 2 ? JG.c : JG.hi), F.sparks(8, JG.gold), F.debris('embers', 6)]
-      : [F.slash(0.75, 2.3, JG.hi), F.slash(2.4, 2.3, JG.c), F.ring(3.2, JG.c), F.burst(JG.hi), F.sparks(20, JG.gold), F.shake(0.26, 200)] },
-  jung_neon_cyclone: { close: false, pose: P.whirl(3, 1.5),
-    emit: () => [F.ring(2.2, JG.c, 'self', 260), F.debris('embers', 2, 'self', 1.2, 1.4)],
-    impact: (i) => [F.slash(i * 2.1, 2.2, i === 2 ? JG.hi : JG.c, 'targets'), F.ring(7 + i * 2, JG.c, 'self', 420),
-      F.burst(JG.gold, 'targets'), F.debris('embers', 8, 'targets', 2), F.shake(0.12 + i * 0.05, 120)] },
-  jung_ult_daybreak: { close: false, pose: jungDaybreak,
-    emit: ({ rel }) => (rel < -460
-      ? [F.motes(4, JG.gold, 3.6), F.ring(2.4, JG.c, 'self', 300)]
-      : [F.debris('embers', 2, 'center', 0.4, 4), F.motes(2, JG.hi, 2)]),
-    impact: (i, n) => i < n - 1
-      ? [F.slash(i * 1.05 + 0.4, 2.6, i % 2 ? JG.c : JG.hi, 'targets'), F.burst(JG.gold, 'targets'), F.sparks(10, JG.hi, 'targets'), F.shake(0.12, 100)]
-      : [F.pillar(JG.hi, 'center'), F.pillar(JG.c, 'center'), F.ring(5, JG.hi, 'center'), F.ring(13, JG.c, 'center', 900),
-        F.slash(-Math.PI / 2, 3.4, JG.hi, 'targets'), F.sparks(30, JG.gold, 'targets'), F.debris('embers', 34, 'center', 6, 3.2),
-        F.debris('glints', 20, 'center', 5, 3), F.shake(0.5, 420)] },
-  ...commonKit('jung_afterglow', 'Solar', true),
-};
-
-export const HERO_CHOREO: Record<string, SkillChoreo> = { ...MIRAN, ...SE_OK, ...OTHERS, ...JUNG };
-
-/** Hiệu ứng kỹ năng hỗ trợ (không có nhịp đánh): vòng ấn, hạt sáng, cột sáng trên đồng đội. */
-function supportFx(el: Elem, big = false): ChoreoFx[] {
-  const E = ELEM[el];
-  return [
-    F.ring(big ? 3 : 1.8, E.c, 'targets', big ? 900 : 700),
-    ...(big ? [F.ring(9, E.hi, 'center', 900), F.pillar(E.hi, 'target')] : []),
-    F.motes(big ? 16 : 10, E.c, 3),
-    F.debris(E.deb, big ? 12 : 6, 'targets', 2.5, 0.6),
-  ];
+function kit(heroId: HeroId, moves: Record<string, Move>): Record<string, SkillChoreo> {
+  return Object.fromEntries(Object.entries(moves).map(([id, m]) => [id, act(heroId, id, m)]));
 }
 
-const HERO_ELEMENT: Record<string, Elem> = {
-  gustave_blade: 'Verdant', celine_prism: 'Solar', bastian_aegis: 'Pyre', lyra_frostbow: 'Frost', kestrel_dune: 'Solar',
-  nereus_tide: 'Tide', corvus_night: 'Astral', ignis_valkyrie: 'Pyre', marina_abyss: 'Tide', aurelia_eclipse: 'Solar',
-  seraph_glacier: 'Frost', lumina_chrono: 'Astral', jung_afterglow: 'Solar',
+// ===================================================================== 1. Miran — lướt thấp, đổi bên, đâm xuyên
+
+const M = PAL.gustave_blade;
+const MIRAN = kit('gustave_blade', {
+  gus_basic: {
+    close: true, // lướt sát đất, đâm một bên, đổi bên đâm tiếp, giơ kiếm chào
+    keys: (c) => [
+      { t: c.first - 620, sx: 1.14, sy: 0.84, tilt: 0.12, f: A(0) }, { t: c.first - 420, sx: 1.22, sy: 0.82, tilt: 0.34, f: D(1) },
+      ...each(c, (t, i, pre, post) => [
+        { t: pre(150), x: -0.4, z: 0.5 * alt(i), sy: 0.94, tilt: -0.1, f: A(1) },
+        { t, x: 0.6, z: 0.15 * alt(i), sx: 1.24, sy: 0.9, tilt: 0.14, f: A(2), e: 'i' },
+        { t: post(90), x: 0.5, z: -0.2 * alt(i), sx: 1.16, sy: 0.94, tilt: 0.1, f: A(3) },
+      ]),
+      { t: c.last + 210, x: -0.5, y: 0.2, tilt: -0.1, f: C(3) },
+    ],
+    emit: ({ approach }) => (approach > 0 && approach < 1 ? [fx.debris('leaves', 1, 'self', 0.4, 0.6)] : []),
+    hit: (i, _n, last) => [fx.sparks(6, M.hi), fx.debris('leaves', last ? 8 : 4), fx.slash(i % 2 ? -0.9 : 0.25, 0.8, M.c)],
+  },
+  gus_gale_lunge: {
+    close: true, // xoáy lao tới, đâm xuyên qua lưng địch, quay người đâm ngược lại
+    keys: (c) => [
+      { t: c.first - 760, sx: 1.2, sy: 0.78, tilt: -0.1, f: A(1) }, { t: c.first - 520, sx: 1.2, sy: 0.78, tilt: -0.16, f: D(1), shake: 0.03 },
+      { t: c.first - 120, spin: 3, y: 0.5, tilt: 0.4, f: D(2), e: 'l' },
+      ...each(c, (t, i, pre, post, last) => i % 2 === 0
+        ? [{ t: pre(90), x: -0.2, y: 0.1, tilt: 0.3, f: A(1) }, { t, x: 1.4, sx: 1.35, sy: 0.82, tilt: 0.3, f: A(2), e: 'i' as Ease },
+          { t: post(160), x: 3.4, z: 0.3, sx: 1.1, tilt: 0.1, f: A(3), e: 'o' as Ease }]
+        : [{ t: pre(150), x: 3.5, y: 0.2, z: -0.4, sx: 1.12, sy: 0.84, f: D(1) }, { t, x: 0.4, sx: 1.4, sy: 0.82, tilt: -0.22, f: A(2), e: 'i' as Ease },
+          { t: post(150), x: last ? -0.9 : 0, y: 0.12, tilt: -0.1, f: C(3), e: 'o' as Ease }]),
+    ],
+    emit: ({ rel, approach }) => (rel < -510 ? [fx.ring(1.5, M.c, 'self', 260)] : approach < 1 ? [fx.debris('leaves', 3, 'self', 1.2, 1.2)] : []),
+    hit: (i, _n, last) => [fx.slash(i % 2 ? Math.PI : 0, 1.3, last ? M.hi : M.c), fx.debris('leaves', 9, 'target', 2.4), fx.sparks(8, M.hi), ...(last ? [fx.ring(3.2, M.c), fx.shake(0.18, 160)] : [])],
+  },
+  gus_overcharge: {
+    close: false, sfx: 'strike_pistol', // bật lùi, quỳ một gối, hai phát súng giật người
+    shot: { color: 0x6fe7d8, size: 0.5, arc: 0.5, flight: 320 },
+    keys: (c) => [
+      { t: c.first - 800, sy: 0.86, sx: 1.1, f: A(0) }, { t: c.first - 600, x: -0.8, y: 0.7, tilt: -0.2, f: D(2), e: 'o' },
+      { t: c.first - 470, x: -1.2, sy: 0.88, sx: 1.08, f: C(2) },
+      ...each(c, (t, i, pre) => [
+        { t: pre(400), x: -1.2, sy: 0.88, tilt: 0.06, f: C(2), shake: i ? 0.02 : 0 },
+        { t: pre(322), x: -1.2, sy: 0.9, tilt: 0.08, f: C(1) },
+        { t: pre(270), x: -1.75 - i * 0.2, y: 0.05, sy: 0.9, tilt: -0.3 - i * 0.1, f: A(3), e: 'o' },
+        { t, x: -1.4, sy: 0.92, tilt: -0.05, f: C(2) },
+      ]),
+      { t: c.last + 160, x: -1.1, f: C(3) },
+    ],
+    emit: ({ rel, beatT, now }) => (rel > -620 && now < beatT[beatT.length - 1] ? [fx.motes(2, 0x6fe7d8, 2)] : []),
+    hit: (_i, _n, last) => [fx.burst(0x6fe7d8), fx.sparks(12, 0xbffff3), fx.ring(last ? 2.8 : 1.6, 0x6fe7d8), ...(last ? [fx.shake(0.18, 150)] : [])],
+  },
+  gustave_blade_focus: {
+    close: true, // Bước Nhử: giả lùi, vòng sang bên rồi đâm
+    keys: (c) => [
+      { t: c.first - 560, x: 0, tilt: 0.2, f: A(1) }, { t: c.first - 330, x: -1.3, y: 0.3, tilt: -0.25, f: D(3), e: 'o' },
+      { t: c.first - 170, x: -0.4, z: 1.2, sx: 1.2, sy: 0.84, tilt: 0.2, f: D(1) },
+      ...each(c, (t, _i, pre, post) => [{ t: pre(60), x: 0, z: 0.8, f: A(1) }, { t, x: 0.7, z: 0.1, sx: 1.34, sy: 0.88, tilt: 0.18, f: A(2), e: 'i' }, { t: post(150), x: 0.8, z: -0.4, f: A(3) }]),
+      { t: c.last + 260, x: -1.1, y: 0.35, f: D(2) },
+    ],
+    hit: () => [fx.slash(0.1, 1.4, M.hi), fx.sparks(12, M.hi), fx.debris('leaves', 10, 'target', 2.6), fx.ring(2.2, M.c), fx.shake(0.14, 130)],
+  },
+  gustave_blade_surge: {
+    close: false, // Gió Lùa Năm Cửa: năm bước lướt ngang, mỗi bước một nhát gió
+    keys: (c) => [
+      { t: c.first - 420, sx: 1.12, sy: 0.86, f: A(0) },
+      ...each(c, (t, i, pre, post) => [
+        { t: pre(120), x: 0.3 + stride(i) * 0.3, z: 0.9 * alt(i + 1), sy: 0.88, tilt: 0.2, f: D(1) },
+        { t, x: 0.9 + stride(i) * 0.35, z: 0.9 * alt(i), sx: 1.26, sy: 0.9, tilt: 0.16, f: A(2), e: 'i' },
+        { t: post(100), x: 0.9 + stride(i) * 0.35, z: 0.9 * alt(i), f: A(3) },
+      ]),
+      { t: c.last + 220, x: 0.6, spin: 1, y: 0.3, f: C(3) },
+    ],
+    emit: ({ rel }) => (rel > -400 ? [fx.debris('leaves', 1, 'self', 1.4, 1.4)] : []),
+    hit: (i, _n, last) => [fx.slash(alt(i) * 0.5, 1.3, M.c, 'targets'), fx.debris('leaves', 5, 'targets', 2), ...(last ? [fx.ring(9, M.c, 'center', 520), fx.shake(0.18, 160)] : [])],
+  },
+  gus_ult_tempest: {
+    close: true, // cuộn gió vọt lên cao, chém chữ thập trên đầu địch, xoay một vòng, giáng lốc
+    keys: (c) => [
+      { t: c.first - 980, sx: 1.18, sy: 0.78, f: A(1), shake: 0.04 }, { t: c.first - 560, sx: 1.22, sy: 0.74, f: A(1) },
+      { t: c.first - 160, y: 3.6, spin: 2, tilt: 0.1, f: D(2), e: 'o' },
+      ...each(c, (t, i, pre, post, last) => last
+        ? [{ t: pre(300), x: 0.4, y: 4.6, tilt: -0.2, sy: 1.1, f: D(2) }, { t, x: 0.9, y: 0, tilt: 0.5, sx: 1.3, sy: 0.74, f: A(2), e: 'i' as Ease },
+          { t: t + 190, x: 0.9, sx: 1.16, sy: 0.82, f: A(3) }, { t: t + 330, x: 0.2, f: C(3) }]
+        : [{ t: pre(110), x: -0.5 * alt(i), y: 3.5, z: 0.6 * alt(i), tilt: -0.3, f: A(1) },
+          { t, x: 0.9 * alt(i), y: 3.1, z: -0.5 * alt(i), tilt: 0.45 * alt(i), sx: 1.28, spin: 2 + Math.max(0, i - 1), f: A(2), e: 'i' as Ease },
+          { t: post(120), x: 0.6 * alt(i), y: 3.3, spin: 2 + Math.max(0, i - 1), f: A(3) }]),
+    ],
+    emit: ({ rel, beatT, now }) => (rel < -560 ? [fx.motes(3, M.c, 4), fx.ring(2.2, M.c, 'self', 300)] : now < beatT[beatT.length - 1] ? [fx.debris('leaves', 3, 'center', 3, 3.5)] : []),
+    hit: (i, _n, last) => last
+      ? [fx.ring(4, M.hi, 'center'), fx.ring(9, M.c, 'center', 640), fx.burst(M.hi, 'targets'), fx.sparks(14, M.hi, 'targets'), fx.debris('leaves', 30, 'center', 5, 4), fx.shake(0.38, 320)]
+      : [fx.slash((Math.PI / 4) * alt(i), 2.2, M.hi, 'targets', 1.4), fx.debris('leaves', 6, 'targets', 2), fx.shake(0.12, 110)],
+  },
+});
+
+// ===================================================================== 2. Karen — xoay mũi chân, vung cọ
+
+const KA = PAL.celine_prism;
+const PAINT = [0xe0564a, 0xf0b93a, 0x3f8fd6];
+const KAREN = kit('celine_prism', {
+  cel_basic: {
+    close: false, // nhón chân, xoay nửa vòng, hất một nét màu
+    shot: { color: KA.hi, size: 0.34, arc: 1.2, flight: 320 },
+    keys: (c) => [
+      { t: c.first - 620, y: 0.15, tilt: -0.12, f: C(0) }, { t: c.first - 450, y: 0.3, spin: 0.5, tilt: -0.2, f: C(1) },
+      ...each(c, (t, _i, pre) => [{ t: pre(310), x: 0.4, spin: 1, sx: 1.14, tilt: 0.3, f: A(2), e: 'i' }, { t: pre(120), x: 0.45, tilt: 0.2, f: A(3) }, { t, x: 0.3, y: 0.1, f: C(3) }]),
+    ],
+    hit: () => [fx.debris('glints', 8), fx.slash(0.6, 0.8, PAINT[0]), fx.burst(KA.hi)],
+  },
+  cel_sun_brand: {
+    close: false, // vẽ một vòng tròn lớn bằng cả người rồi ấn mạnh xuống
+    keys: (c) => [
+      { t: c.first - 700, tilt: -0.1, f: C(1) },
+      ...each(c, (t, i, pre, post) => [
+        { t: pre(330), y: 0.25, z: 0.5, tilt: -0.25, f: C(2) }, { t: pre(230), y: 0.5, x: 0.2, tilt: 0, f: C(3) }, { t: pre(130), y: 0.3, z: -0.5, tilt: 0.2, f: C(2) },
+        { t, x: 0.7, sx: 1.2, sy: 0.86 - i * 0.04, tilt: 0.34, f: A(2), e: 'i' }, { t: post(170), x: 0.6, sx: 1.1, tilt: 0.2, f: A(3) },
+      ]),
+      { t: c.last + 260, x: 0.1, spin: 1, y: 0.2, f: C(3) },
+    ],
+    emit: ({ rel }) => (rel > -600 && rel < 300 ? [fx.ring(1.4, KA.c, 'target', 260), fx.motes(1, KA.c, 2)] : []),
+    hit: (i, _n, last) => [fx.pillar(i ? KA.hi : KA.c), fx.ring(2 + i, PAINT[i % 3]), fx.debris('glints', 10, 'target', 2.5), ...(last ? [fx.shake(0.18, 150)] : [])],
+  },
+  celine_prism_focus: {
+    close: false, // Phác Thảo: lùi một bước ngắm, giơ cọ đo, rồi ba nét ký hoạ giật cục
+    shot: { color: PAINT[2], size: 0.3, arc: 0.6, flight: 260 },
+    keys: (c) => [
+      { t: c.first - 620, x: -0.7, tilt: -0.22, f: C(1), e: 'o' }, { t: c.first - 440, x: -0.8, z: 0.5, tilt: -0.1, sy: 1.06, f: C(3) },
+      { t: c.first - 390, x: -0.4, z: -0.5, tilt: 0.3, f: A(2), e: 's' }, { t: c.first - 330, x: -0.2, z: 0.5, tilt: -0.3, f: A(3), e: 's' },
+      ...each(c, (t, _i, pre, post) => [{ t: pre(250), x: 0.9, z: 0, sx: 1.2, sy: 0.88, tilt: 0.4, f: A(2), e: 'i' }, { t: pre(120), x: 0.9, sx: 1.12, tilt: 0.3, f: A(2) }, { t, x: -0.3, tilt: -0.16, f: C(3) }, { t: post(180), x: -0.6, tilt: -0.2, f: C(3) }]),
+    ],
+    hit: () => [fx.debris('glints', 8), ...PAINT.map((p, i) => fx.slash(0.4 + i * 0.5, 0.7, p))],
+  },
+  celine_prism_surge: {
+    close: false, // Vẩy Sơn: vừa xoay vừa vẩy, mỗi nhịp một màu
+    keys: (c) => [
+      { t: c.first - 480, tilt: -0.2, f: C(1) },
+      ...each(c, (t, i, pre, post) => [
+        { t: pre(240), y: 0.2, x: -0.2, spin: i, tilt: -0.24, f: C(2) }, { t: pre(80), y: 0.5, spin: i + 0.6, f: D(2) },
+        { t, x: 0.6, spin: i + 1, sx: 1.22, tilt: 0.32 * alt(i), z: 0.3 * alt(i), f: A(2), e: 'o' }, { t: post(150), x: 0.5, spin: i + 1, tilt: 0.14, f: A(3) },
+      ]),
+      { t: c.last + 240, y: 0.15, f: C(3) },
+    ],
+    hit: (i, _n, last) => [fx.slash(0.5 * alt(i), 1.6, PAINT[i % 3], 'targets'), fx.debris('glints', 6, 'targets', 2), fx.ring(6 + i * 2, PAINT[i % 3], 'self', 420), ...(last ? [fx.shake(0.18, 160)] : [])],
+  },
+});
+
+// ===================================================================== 3. Park — bước nặng, húc khiên, dậm đất
+
+const B = PAL.bastian_aegis;
+const PARK = kit('bastian_aegis', {
+  bas_basic: {
+    close: true, // chạy dựng khiên, dồn cả người húc một cú
+    keys: (c) => [
+      { t: c.first - 640, x: -0.2, sx: 1.08, sy: 0.92, tilt: -0.08, f: G(0) }, { t: c.first - 420, y: 0.08, tilt: 0.14, f: G(1) },
+      { t: c.first - 300, y: 0, tilt: 0.18, f: G(2) }, { t: c.first - 180, y: 0.1, x: -0.5, tilt: -0.06, f: G(1) },
+      ...each(c, (t, _i, pre, post) => [{ t: pre(90), x: -0.6, sx: 0.94, sy: 1.05, tilt: -0.12, f: G(2) }, { t, x: 0.95, sx: 1.34, sy: 0.84, tilt: 0.2, f: G(3), e: 'i' },
+        { t: post(170), x: 0.9, sx: 1.2, sy: 0.9, tilt: 0.12, f: G(4) }]),
+    ],
+    hit: () => [fx.burst(B.hi), fx.ring(2, B.c), fx.debris('embers', 8), fx.shake(0.2, 160)],
+  },
+  bas_anvil_crush: {
+    close: true, // giơ búa thật lâu, bổ như đóng đe; nhát sau nhảy lên bổ
+    keys: (c) => [
+      { t: c.first - 640, sx: 1.06, sy: 0.94, f: G(0) },
+      ...each(c, (t, i, pre, post, last) => [
+        { t: pre(460), x: -0.3, tilt: -0.2, sy: 1.04, f: A(0) }, { t: pre(170), x: -0.35, y: last ? 1.3 : 0.15, tilt: -0.34, sx: 0.92, sy: 1.14, f: A(1), shake: 0.025 },
+        { t: pre(70), x: -0.2, y: last ? 1.4 : 0.2, tilt: -0.36, sx: 0.92, sy: 1.16, f: A(1) },
+        { t, x: 0.45, y: 0, tilt: 0.42, sx: 1.28 + i * 0.06, sy: 0.76, f: A(2), e: 'i' }, { t: post(240), x: 0.45, tilt: 0.36, sx: 1.18, sy: 0.84, f: A(2) },
+        { t: post(320), x: 0.2, tilt: 0.1, f: A(3) },
+      ]),
+    ],
+    emit: ({ rel }) => (rel < 0 ? [fx.debris('embers', 1, 'self', 1, 0.5)] : []),
+    hit: (i, _n, last) => [fx.ring(2.4 + i * 1.4, B.c), fx.debris('embers', 12, 'target', 3), fx.burst(B.hi), fx.shake(0.2 + i * 0.08, 190), ...(last ? [fx.ring(5, B.hi, 'target', 520)] : [])],
+  },
+  bastian_aegis_surge: {
+    close: false, // Rung Nền: nhấc chân dậm hai cú, cú sau cả người rơi xuống
+    keys: (c) => [
+      { t: c.first - 560, sx: 1.1, sy: 0.9, f: G(1) },
+      ...each(c, (t, i, pre, post, last) => [
+        { t: pre(360), x: 0.1, y: 0.1, sy: 1.06, tilt: -0.12, f: A(1) }, { t: pre(140), y: last ? 1.9 : 0.7, sx: 0.9, sy: 1.16, f: D(2) },
+        { t, y: 0, x: 0.2, sx: 1.4, sy: 0.66, tilt: 0.06, f: A(2), e: 'i' }, { t: post(260), x: 0.2, sx: 1.2, sy: 0.82, f: G(3), shake: 0.02 }, { t: post(360 + i), f: G(1) },
+      ]),
+    ],
+    hit: (i, _n, last) => [fx.ring(8 + i * 4, B.c, 'self', 480), fx.ring(2.4, B.hi, 'targets'), fx.debris('embers', 8, 'targets', 3), fx.shake(last ? 0.36 : 0.24, last ? 320 : 200)],
+  },
+  bas_ult_bastion: {
+    close: false, // cắm khiên ba lần, mỗi lần tiến một bước, lần cuối dựng thành luỹ
+    keys: (c) => [
+      { t: c.first - 820, sx: 1.12, sy: 0.88, f: G(0), shake: 0.03 },
+      ...each(c, (t, i, pre, post, last) => [
+        { t: pre(320), x: 0.2 + stride(i) * 0.5, y: 0.5, tilt: -0.14, sy: 1.1, f: G(1) }, { t: pre(90), x: 0.5 + stride(i) * 0.6, y: last ? 1.6 : 0.9, tilt: -0.2, sy: 1.14, sx: 0.92, f: A(1) },
+        { t, x: 0.6 + stride(i) * 0.6, y: 0, tilt: 0.16, sx: 1.34, sy: 0.72, f: G(3), e: 'i' }, { t: post(280), x: 0.6 + stride(i) * 0.6, tilt: 0.08, sx: 1.16, sy: 0.88, f: G(4) },
+      ]),
+      { t: c.last + 340, x: 1.2, f: G(3) },
+    ],
+    emit: () => [fx.debris('embers', 2, 'self', 2, 1.4)],
+    hit: (i, _n, last) => [fx.ring(6 + i * 3, B.c, 'self', 420), fx.burst(B.hi, 'targets'), fx.debris('embers', 8, 'targets', 3), ...(last ? [fx.pillar(B.hi, 'center'), fx.ring(6, B.hi, 'center'), fx.shake(0.36, 320)] : [fx.shake(0.2, 160)])],
+  },
+});
+
+// ===================================================================== 4. Se Ok — đứng xa, nín rồi thả
+
+const L = PAL.lyra_frostbow;
+/** một phát tên: kéo dây, nín một khoảng, thả (trước nhịp `flight`), dư lực */
+const loose = (t: number, flight: number, pull: number, o: Partial<Key> = {}): Key[] => [
+  { ...o, t: t - flight - pull, tilt: -0.04, f: C(1) }, { ...o, t: t - flight - pull * 0.4, x: (o.x ?? 0) - 0.16, tilt: (o.tilt ?? 0) - 0.12, sy: 1.04, f: C(3) },
+  { ...o, t: t - flight - 14, x: (o.x ?? 0) - 0.2, tilt: (o.tilt ?? 0) - 0.14, sy: 1.04, f: C(3) },
+  { ...o, t: t - flight + 60, x: (o.x ?? 0) - 0.42, sx: 1.1, tilt: (o.tilt ?? 0) + 0.06, f: C(4), e: 'o' },
+];
+const SE_OK = kit('lyra_frostbow', {
+  lyr_basic: {
+    close: false, // một hơi dài, một mũi tên
+    shot: { color: L.hi, size: 0.3, arc: 0.1, flight: 240 },
+    keys: (c) => [...each(c, (t) => loose(t, 240, 430)), { t: c.last + 120, x: -0.2, f: C(4) }],
+    hit: () => [fx.burst(L.hi), fx.debris('shards', 8), fx.ring(1.4, L.c)],
+  },
+  lyr_triple_icicle: {
+    close: false, // bật lùi giữa không trung bắn hai mũi, đáp xuống quỳ bắn mũi thứ ba
+    shot: { color: L.hi, size: 0.34, arc: 0.2, flight: 220 },
+    keys: (c) => [
+      { t: c.first - 700, sx: 1.1, sy: 0.86, f: A(0) }, { t: c.first - 460, x: -1.1, y: 1.5, tilt: -0.2, f: D(2), e: 'o' },
+      ...each(c, (t, i, _p, _q, last) => last
+        ? loose(t, 220, 300, { x: -1.7, y: 0, sy: 0.86, sx: 1.1 })
+        : [{ t: t - 300, x: -1.2 - i * 0.2, y: 1.6 - i * 0.2, tilt: 0.1, f: C(3) }, { t: t - 160, x: -1.5 - i * 0.2, y: 1.5 - i * 0.25, tilt: -0.14, f: C(4), e: 'o' as Ease }]),
+      { t: c.last + 160, x: -1.6, sy: 0.9, f: A(4) },
+    ],
+    hit: (i, _n, last) => last ? [fx.burst(L.hi), fx.pillar(L.c), fx.ring(2.8, L.hi), fx.debris('shards', 16, 'target', 3), fx.shake(0.18, 160)] : [fx.burst(L.hi), fx.debris('shards', 6 + i * 3)],
+  },
+  lyr_hail_volley: {
+    close: false, // ngửa người bắn lên trời, rồi đứng yên nhìn mưa băng rơi
+    shot: { color: L.hi, size: 0.46, arc: 0, flight: 480, sky: true, all: true },
+    keys: (c) => [
+      { t: c.first - 860, tilt: -0.1, f: C(1) }, { t: c.first - 700, x: -0.2, tilt: -0.46, sy: 1.08, f: C(3) }, { t: c.first - 520, x: -0.2, tilt: -0.5, sy: 1.1, f: C(3) },
+      { t: c.first - 440, x: -0.4, y: 0.3, tilt: -0.62, f: C(4), e: 'o' }, { t: c.first - 260, x: -0.2, tilt: -0.2, f: C(4) }, { t: c.first - 60, x: 0, tilt: -0.1, f: C(5) },
+      ...each(c, (t, _i, pre, post) => [{ t: pre(60), tilt: -0.1, f: C(5) }, { t, tilt: -0.02, sy: 1.03, f: C(5) }, { t: post(200), tilt: -0.08, f: C(5) }]),
+    ],
+    emit: ({ rel, now, beatT }) => (rel > -500 && now < beatT[beatT.length - 1] ? [fx.debris('shards', 2, 'center', 0.2, 3.2)] : []),
+    hit: (i, _n, last) => [fx.burst(L.hi, 'targets'), fx.ring(1.8 + i, L.c, 'targets'), fx.debris('shards', 8, 'targets', 2.2), ...(last ? [fx.shake(0.18, 170)] : [])],
+  },
+  lyra_frostbow_surge: {
+    close: false, // Dệt Tên: bước ngang qua lại như thoi đưa, mỗi bước một mũi
+    shot: { color: L.hi, size: 0.3, arc: 0.3, flight: 220, all: true },
+    keys: (c) => [
+      { t: c.first - 560, z: -0.9, f: A(0) },
+      ...each(c, (t, i, pre) => [{ t: pre(300), z: 1.0 * alt(i + 1), tilt: 0.05, f: D(1) }, { t: pre(240), z: 1.0 * alt(i), x: -0.1, f: C(3) }, { t: pre(150), z: 1.05 * alt(i), x: -0.35, tilt: -0.14, f: C(4), e: 'o' }, { t, z: 0.8 * alt(i), f: C(4) }]),
+    ],
+    hit: (i, _n, last) => [fx.burst(L.hi, 'targets'), fx.debris('shards', 5, 'targets', 2), ...(last ? [fx.ring(8, L.c, 'center', 560), fx.shake(0.18, 160)] : [fx.slash(0.8 * alt(i), 0.8, L.c, 'targets')])],
+  },
+  lyr_ult_zero_arrow: {
+    close: false, // bay lên rất chậm, mọi thứ đứng im, rồi một mũi tên duy nhất
+    shot: { color: L.hi, size: 0.6, arc: -0.4, flight: 200 },
+    keys: (c) => [
+      { t: c.first - 1050, sx: 1.1, sy: 0.88, f: A(0), shake: 0.02 }, { t: c.first - 820, y: 0.4, f: D(2) },
+      { t: c.first - 440, x: -0.5, y: 2.8, tilt: 0.14, f: C(2), e: 'o' },
+      ...each(c, (t, _i, pre) => [
+        { t: pre(400), x: -0.55, y: 2.9, tilt: 0.18, sy: 1.04, f: C(3) }, { t: pre(215), x: -0.6, y: 2.92, tilt: 0.2, sy: 1.06, f: C(3) },
+        { t: pre(150), x: -1.3, y: 3.1, tilt: -0.3, sx: 1.16, f: C(4), e: 'o' }, { t, x: -1.3, y: 2.9, tilt: -0.2, f: C(4) },
+      ]),
+      { t: c.last + 360, x: -0.4, y: 0.1, f: A(4) },
+    ],
+    emit: ({ rel }) => (rel < -820 ? [fx.motes(3, L.c, 3.6), fx.ring(2, L.c, 'self', 300)] : rel < -200 ? [fx.debris('shards', 2, 'self', 0.3, 1.2)] : []),
+    hit: (_i, _n, last) => [fx.pillar(L.hi), fx.ring(3, L.hi), fx.debris('shards', 24, 'target', 4.5, 1.4), ...(last ? [fx.ring(7, L.c, 'target', 760), fx.sparks(22, L.hi), fx.shake(0.4, 340)] : [])],
+  },
+});
+
+// ===================================================================== 5. Kai — múa vòng quanh địch
+
+const K = PAL.kestrel_dune;
+/** điểm trên vòng múa quanh địch (địch cách chỗ đứng ~1,9) */
+const orbit = (u: number, r = 1.7): { x: number; z: number } => ({ x: 1.9 - Math.cos(u * Math.PI * 2) * r, z: Math.sin(u * Math.PI * 2) * r * 0.75 });
+const KAI = kit('kestrel_dune', {
+  kes_basic: {
+    close: true, // hai nhát chéo liền tay, bước qua vai địch
+    keys: (c) => [
+      { t: c.first - 480, sx: 1.16, sy: 0.84, tilt: 0.24, f: D(1) },
+      ...each(c, (t, i, pre, post) => [{ t: pre(90), ...orbit(i * 0.12 - 0.03), tilt: -0.2, f: A(1) }, { t, ...orbit(i * 0.12 + 0.05, 1.3), tilt: 0.4 * alt(i), sx: 1.22, f: A(2), e: 'i' }, { t: post(70), ...orbit(i * 0.12 + 0.1, 1.5), f: A(3) }]),
+      { t: c.last + 200, x: -0.7, y: 0.5, spin: 1, f: D(2) },
+    ],
+    hit: (i) => [fx.slash(i % 2 ? -0.6 : 0.6, 0.9, K.c), fx.debris('glints', 6)],
+  },
+  kes_sand_flurry: {
+    close: true, // vòng múa tăng tốc quanh địch, mỗi nhịp ở một góc, nhịp cuối xoay người chém ngang
+    keys: (c) => [
+      { t: c.first - 520, sx: 1.12, sy: 0.84, spin: 0, f: D(1) }, { t: c.first - 160, spin: 1, y: 0.3, f: D(2) },
+      ...each(c, (t, i, pre, post, last) => {
+        const u = i / c.n;
+        return last
+          ? [{ t: pre(220), x: -0.9, y: 0.4, spin: 2, tilt: -0.3, f: D(3) }, { t: pre(70), x: -0.2, spin: 3, f: A(1) }, { t, x: 1.2, sx: 1.4, sy: 0.84, spin: 3, tilt: 0.36, f: A(2), e: 'i' as Ease }, { t: post(200), x: 3.3, sx: 1.1, spin: 3, f: A(3), e: 'o' as Ease }]
+          : [{ t: pre(70), ...orbit(u - 0.06), spin: 1, tilt: -0.1, f: D(1) }, { t, ...orbit(u + 0.04, 1.3), spin: 1, tilt: 0.42 * alt(i), sx: 1.2, f: A(i % 2 ? 3 : 2), e: 'i' as Ease }, { t: post(60), ...orbit(u + 0.1), spin: 1, f: A(3) }];
+      }),
+    ],
+    emit: () => [fx.debris('glints', 1, 'self', 0.8, 1)],
+    hit: (i, _n, last) => [fx.slash([0.3, -0.9, 1.2, -1.6][i % 4], 1 + i * 0.1, last ? K.hi : K.c), fx.debris('glints', 6), ...(last ? [fx.ring(2.8, K.hi), fx.shake(0.2, 160)] : [])],
+  },
+  kestrel_dune_focus: {
+    close: true, // Đảo Gót: xoay gót né ra sau rồi chém vòng
+    keys: (c) => [
+      { t: c.first - 420, x: -0.5, spin: 0, sy: 0.88, f: D(1) }, { t: c.first - 220, x: -0.7, y: 0.35, spin: 1, f: D(2) },
+      ...each(c, (t, _i, pre, post) => [{ t: pre(100), ...orbit(0.1), spin: 1, tilt: -0.24, f: A(1) }, { t, ...orbit(0.42, 1.2), spin: 2, tilt: 0.3, sx: 1.26, f: A(2), e: 'i' }, { t: post(170), ...orbit(0.5, 1.6), spin: 2, f: A(3) }]),
+    ],
+    hit: () => [fx.slash(2.4, 1.5, K.hi), fx.slash(0.4, 1.2, K.c), fx.debris('glints', 10), fx.ring(2, K.c)],
+  },
+  kestrel_dune_surge: {
+    close: true, // Vòng Cát Lớn: chạy một vòng rộng quanh cả đội địch
+    keys: (c) => [
+      { t: c.first - 440, sx: 1.18, sy: 0.82, tilt: 0.3, f: D(1) },
+      ...each(c, (t, i, pre, post, last) => {
+        const u = (i + 0.4) / c.n;
+        return [{ t: pre(130), ...orbit(u - 0.1, 3), tilt: 0.3, sx: 1.2, sy: 0.86, f: D(1) }, { t, ...orbit(u, 2.7), tilt: 0.36 * alt(i), sx: 1.3, f: A(2), e: 'i' as Ease }, { t: post(120), ...orbit(u + 0.12, 3), f: last ? C(3) : A(3) }];
+      }),
+    ],
+    emit: () => [fx.debris('glints', 2, 'center', 1.6, 3)],
+    hit: (i, _n, last) => [fx.slash(0.9 * alt(i), 1.7, K.c, 'targets'), fx.ring(6 + i * 2, K.c, 'center', 460), fx.debris('glints', 6, 'targets', 2), ...(last ? [fx.burst(K.hi, 'targets'), fx.shake(0.22, 190)] : [])],
+  },
+  kes_ult_golden_fang: {
+    close: true, // hoá cơn lốc cát, vụt tới vụt lui xuyên đội hình, nhát cuối đứng quay lưng thu đao
+    keys: (c) => [
+      { t: c.first - 820, sx: 1.16, sy: 0.82, f: D(1), shake: 0.03 }, { t: c.first - 480, spin: 2, y: 0.4, f: D(2) }, { t: c.first - 140, spin: 5, y: 0.2, sx: 0.9, f: D(2), e: 'l' },
+      ...each(c, (t, i, pre, post, last) => last
+        ? [{ t: pre(260), x: -1.4, y: 1.1, spin: 5, tilt: -0.3, f: D(2) }, { t, x: 1.4, sx: 1.6, sy: 0.74, spin: 5, tilt: 0.3, f: A(2), e: 'i' as Ease }, { t: post(130), x: 3.6, spin: 5, sx: 1.1, f: A(3), e: 'o' as Ease }, { t: t + 330, x: 3.6, spin: 5, sy: 0.96, f: C(3) }]
+        : [{ t: pre(70), x: i % 2 ? 3.2 : -0.5, z: 0.8 * alt(i), spin: 5, sx: 0.7, a: 0.55, f: D(1) }, { t, x: i % 2 ? 0.4 : 2.4, z: -0.3 * alt(i), spin: 5, sx: 1.5, sy: 0.8, tilt: 0.3, f: A(2), e: 'i' as Ease }, { t: post(80), x: i % 2 ? -0.4 : 3.1, z: -0.7 * alt(i), spin: 5, f: A(3) }]),
+    ],
+    emit: () => [fx.debris('glints', 2, 'self', 1, 1.4)],
+    hit: (i, _n, last) => [fx.slash(i % 2 ? -0.8 : 0.8, 1.8, K.hi, 'targets'), fx.debris('glints', 6, 'targets'), ...(last ? [fx.ring(9, K.c, 'center', 640), fx.burst(K.hi, 'targets'), fx.shake(0.32, 280)] : [fx.shake(0.1, 90)])],
+  },
+});
+
+// ===================================================================== 6. Nerio — nhấp nhô trên sóng, kéo rồi đẩy
+
+const N = PAL.nereus_tide;
+const NERIO = kit('nereus_tide', {
+  ner_basic: {
+    close: false, // dập dềnh hai nhịp rồi búng một bong bóng
+    shot: { color: N.hi, size: 0.36, arc: 1.5, flight: 400 },
+    keys: (c) => [
+      { t: c.first - 760, y: 0.1, tilt: -0.1, f: C(0) }, { t: c.first - 580, y: 0.5, tilt: 0.06, f: C(1) },
+      ...each(c, (t, _i, pre) => [{ t: pre(440), y: 0.15, x: -0.3, tilt: -0.18, f: C(2) }, { t: pre(370), y: 0.4, x: 0.4, tilt: 0.2, f: C(3), e: 'o' }, { t: pre(120), y: 0.25, x: 0.2, f: C(4) }, { t, y: 0.4, f: C(4) }]),
+    ],
+    hit: () => [fx.burst(N.hi), fx.debris('droplets', 9), fx.ring(1.4, N.c)],
+  },
+  ner_riptide_chord: {
+    close: false, // kéo sóng về phía mình rồi đẩy ra, mỗi nhịp mạnh hơn
+    keys: (c) => [
+      { t: c.first - 620, y: 0.3, f: C(1) },
+      ...each(c, (t, i, pre, post) => [
+        { t: pre(260), x: -0.7 - i * 0.2, y: 0.15, tilt: -0.3, sx: 0.94, f: C(2) }, { t: pre(80), x: -0.8 - i * 0.2, y: 0.3, tilt: -0.34, f: C(3) },
+        { t, x: 0.6 + i * 0.3, y: 0.6 + i * 0.15, sx: 1.18, tilt: 0.3, f: A(2), e: 'i' }, { t: post(180), x: 0.5, y: 0.4, tilt: 0.12, f: A(3) },
+      ]),
+      { t: c.last + 260, y: 0.35, f: C(4) },
+    ],
+    emit: () => [fx.ring(1.5, N.c, 'self', 300)],
+    hit: (i, _n, last) => [fx.ring(8 + i * 2, N.c, 'self', 420), fx.debris('droplets', 8, 'targets', 2.4), fx.burst(N.hi, 'targets'), fx.shake(last ? 0.2 : 0.1, 140)],
+  },
+  ner_coral_grace: {
+    close: false, // chỉ khi triều xuống: quỳ vỗ tay xuống đất cho san hô đâm lên, nhịp cuối bật dậy kéo cả rặng
+    keys: (c) => [
+      { t: c.first - 640, x: -0.2, sy: 1.08, f: C(0) }, { t: c.first - 430, x: -0.1, y: 0.35, sy: 1.14, sx: 0.92, f: C(2) },
+      ...each(c, (t, _i, pre, post, last) => last
+        ? [{ t: pre(300), x: 0.3, sx: 1.3, sy: 0.64, tilt: 0.22, f: G(1) }, { t: pre(90), x: 0.2, sx: 1.34, sy: 0.6, tilt: 0.26, f: G(1), shake: 0.03 },
+          { t, x: -0.2, y: 0.9, sx: 0.84, sy: 1.34, tilt: -0.28, f: C(3), e: 'o' as Ease }, { t: post(260), x: -0.2, y: 0.7, sy: 1.16, tilt: -0.2, f: C(4) }]
+        : [{ t: pre(160), y: 0.6, sy: 1.16, tilt: -0.14, f: C(2) }, { t, x: 0.3, sx: 1.36, sy: 0.62, tilt: 0.28, f: G(1), e: 'i' as Ease }, { t: post(200), x: 0.3, sx: 1.26, sy: 0.7, tilt: 0.24, f: G(1) }]),
+    ],
+    emit: ({ rel }) => (rel > -420 ? [fx.debris('droplets', 1, 'target', 0.5, 0.8)] : []),
+    hit: (i, _n, last) => [fx.pillar(last ? N.hi : N.c), fx.ring(1.6 + i, N.hi), fx.debris('droplets', 10 + i * 4, 'target', 3.2), ...(last ? [fx.ring(3.4, N.c), fx.shake(0.2, 170)] : [fx.shake(0.1, 110)])],
+  },
+  ner_ult_leviathan_hymn: {
+    close: false, // chỉ khi triều xuống: đứng trên ngọn sóng chỉ huy như nhạc trưởng, sóng sau cao hơn sóng trước, rồi hạ tay
+    keys: (c) => [
+      { t: c.first - 960, sy: 0.84, sx: 1.12, f: C(1) }, { t: c.first - 560, y: 0.7, tilt: -0.1, f: C(2) }, { t: c.first - 260, x: -0.6, y: 1.3, tilt: -0.24, f: C(3), e: 'o' },
+      ...each(c, (t, i, pre, post, last) => last
+        ? [{ t: pre(380), x: -1.2, y: 2.9, tilt: -0.42, sy: 1.14, f: C(3) }, { t: pre(120), x: -1.3, y: 3, tilt: -0.46, sy: 1.16, f: C(3), shake: 0.02 },
+          { t, x: 0.5, y: 1.2, tilt: 0.48, sx: 1.22, sy: 0.88, f: A(2), e: 'i' as Ease }, { t: post(260), x: 0.4, y: 0.6, tilt: 0.3, sx: 1.1, f: A(2) }]
+        : [{ t: pre(220), x: -0.8, y: 1.3 + stride(i) * 0.4, z: -0.7 * alt(i), tilt: -0.3, f: C(3) }, { t, x: 0.2, y: 1.6 + stride(i) * 0.45, z: 0.8 * alt(i), tilt: 0.22, sx: 1.12, f: C(4), e: 'o' as Ease }, { t: post(150), x: -0.1, y: 1.4 + stride(i) * 0.45, z: 0.5 * alt(i), f: C(2) }]),
+    ],
+    emit: ({ rel }) => (rel < -500 ? [fx.motes(3, N.c, 3), fx.ring(2, N.c, 'self', 320)] : [fx.debris('droplets', 2, 'self', 0.8, 1.4)]),
+    hit: (i, _n, last) => [fx.ring(6 + stride(i) * 2, N.c, 'center', 560), fx.debris('droplets', 8 + i * 2, 'targets', 3), ...(last ? [fx.pillar(N.hi, 'center'), fx.ring(13, N.hi, 'center', 900), fx.burst(N.hi, 'targets'), fx.shake(0.4, 360)] : [fx.shake(0.12 + stride(i) * 0.03, 140)])],
+  },
+  nereus_tide_surge: {
+    close: false, // Sóng Đổi Dòng: cưỡi sóng trượt qua trượt lại, cuối cùng nhào xuống
+    keys: (c) => [
+      { t: c.first - 700, y: 0.2, sy: 0.94, f: C(1) }, { t: c.first - 420, x: 0.6, y: 1.1, tilt: 0.16, f: D(1) },
+      ...each(c, (t, i, pre, post, last) => last
+        ? [{ t: pre(260), x: 0.2, y: 2.2, tilt: -0.2, f: D(2) }, { t, x: 2.2, y: 0.2, tilt: 0.44, sx: 1.24, f: A(2), e: 'i' as Ease }, { t: post(220), x: 2, y: 0.3, f: A(3) }]
+        : [{ t: pre(180), x: 0.5 - 0.6 * alt(i), y: 1.2, z: -0.8 * alt(i), tilt: -0.2, f: D(1) }, { t, x: 1 + 0.7 * alt(i), y: 0.8, z: 0.9 * alt(i), tilt: 0.3 * alt(i), sx: 1.16, f: C(3), e: 'i' as Ease }, { t: post(160), x: 1, y: 1.1, f: C(4) }]),
+    ],
+    emit: () => [fx.debris('droplets', 2, 'self', 0.6, 1.2)],
+    hit: (i, _n, last) => [fx.ring(7 + i * 3, N.c, 'center', 480), fx.burst(N.hi, 'targets'), fx.debris('droplets', 8, 'targets', 3), ...(last ? [fx.shake(0.26, 240)] : [])],
+  },
+});
+
+// ===================================================================== 7. Corvin — tan vào bóng, hiện sau lưng
+
+const V = PAL.corvus_night;
+/** chìm vào bóng rồi mọc lên ở chỗ khác, xong trước `t` */
+const sink = (t: number, from: Partial<Key>, to: Partial<Key>, ms = 320): Key[] => [
+  { ...from, t: t - ms, f: D(1) }, { ...from, t: t - ms * 0.55, sy: 0.12, sx: 1.3, a: 0, f: D(1), e: 'i' }, { ...to, t: t - ms * 0.5, sy: 0.12, sx: 1.3, a: 0, e: 's' }, { ...to, t: t - 40, sy: 1.06, f: A(1), e: 'o' },
+];
+const CORVIN = kit('corvus_night', {
+  cor_basic: {
+    close: true, // chìm xuống bóng, mọc lên sau lưng, hái hai nhát thật nhanh
+    keys: (c) => [
+      ...sink(c.first - 70, {}, { x: 3.3 }, 330),
+      ...each(c, (t, i, pre, post) => [{ t: pre(60), x: 3.4, tilt: 0.1, f: A(1) }, { t, x: 2.5 - i * 0.3, z: 0.25 * alt(i), tilt: -0.3 + i * 0.4, sx: 1.2, f: A(2), e: 'i' }, { t: post(60), x: 2.5 - i * 0.3, f: A(3) }]),
+      { t: c.last + 120, x: 2.6, sy: 0.12, sx: 1.3, a: 0, f: D(1), e: 'i' }, { t: c.last + 150, x: -0.2, sy: 0.12, a: 0, e: 's' }, { t: c.last + 330, x: 0, sy: 1.04, f: G(2), e: 'o' },
+    ],
+    hit: (i) => [fx.slash(i % 2 ? 2.6 : 0.5, 1.3, V.c), fx.debris('stars', 6)],
+  },
+  cor_umbra_mark: {
+    close: true, // một nhát trước mặt, tan đi, một nhát sau lưng
+    keys: (c) => [
+      { t: c.first - 520, sx: 1.06, sy: 0.9, tilt: 0.2, f: D(1) },
+      ...each(c, (t, i, pre, post, last) => [
+        ...(i ? [{ t: pre(90), x: 0.6, sx: 0.1, a: 0, f: D(1), e: 'i' as Ease }, { t: pre(70), x: i % 2 ? 3.4 : -0.4, sx: 0.1, a: 0, e: 's' as Ease }] : [{ t: pre(120), x: -0.4, y: 0.2, tilt: -0.28, f: A(1) }]),
+        { t, x: i % 2 ? 2.6 : 0.6, y: 0.1, tilt: i % 2 ? -0.3 : 0.34, sx: 1.22, f: A(2), e: 'i' as Ease }, { t: post(last ? 220 : 60), x: i % 2 ? 2.8 : 0.7, f: A(3) },
+      ]),
+      { t: c.last + 320, x: 1, a: 0.1, sy: 0.3, f: D(1), e: 'i' },
+    ],
+    hit: (i, _n, last) => [fx.slash(i ? -1 : 1, 1.3, V.hi), fx.ring(1.6 + i, V.c), fx.debris('stars', 8), ...(last ? [fx.pillar(V.c), fx.shake(0.16, 150)] : [])],
+  },
+  corvus_night_focus: {
+    close: true, // Móc Lẻ: từ trên bóng đêm rơi xuống, móc địch giật ngược về
+    keys: (c) => [
+      { t: c.first - 560, sx: 1.1, sy: 0.86, f: D(1) }, { t: c.first - 400, sx: 0.1, a: 0, e: 'i', f: D(1) }, { t: c.first - 380, x: 2.4, y: 2.8, sx: 0.1, a: 0, e: 's' }, { t: c.first - 230, x: 2.4, y: 2.8, tilt: -0.3, f: A(1), e: 'o' },
+      ...each(c, (t, _i, _p, post) => [{ t, x: 2.2, y: 0.1, sx: 1.2, sy: 0.84, tilt: 0.4, f: A(2), e: 'i' }, { t: post(120), x: 2.2, sx: 1.1, f: A(2), shake: 0.04 }, { t: post(230), x: -0.6, tilt: -0.42, sx: 1.2, f: A(3), e: 'o' }]),
+    ],
+    hit: () => [fx.slash(-1.3, 1.9, V.hi), fx.ring(2.6, V.c), fx.debris('stars', 14, 'target', 2.6), fx.shake(0.2, 180)],
+  },
+  cor_reaper_arc: {
+    close: true, // quay lưỡi hái như chong chóng giữa đội địch, bóng tối lê theo
+    keys: (c) => [
+      ...sink(c.first - 120, {}, { x: 1.2 }, 360),
+      ...each(c, (t, i, pre, post, last) => [
+        { t: pre(140), x: 1.2, z: 0.4 * alt(i), y: 0.1, spin: i, tilt: -0.16, sx: 1.06, f: A(1) },
+        { t, x: 1.4, z: -0.4 * alt(i), y: last ? 0.5 : 0.15, spin: i + 1, sx: 1.34, sy: 0.88, tilt: 0.2, f: A(2), e: 'i' }, { t: post(170), x: 1.3, spin: i + 1, sy: 0.94, f: A(3) },
+      ]),
+      { t: c.last + 260, x: 1.2, sy: 0.12, sx: 1.3, a: 0, f: D(1), e: 'i' }, { t: c.last + 290, x: 0, sy: 0.12, a: 0, e: 's' },
+    ],
+    emit: () => [fx.debris('stars', 1, 'self', 0.6, 1.6)],
+    hit: (i, _n, last) => [fx.slash(i * 2.1, 1.7, V.c, 'targets'), fx.ring(7, V.c, 'center', 380), fx.debris('stars', 6, 'targets'), ...(last ? [fx.shake(0.22, 190)] : [fx.shake(0.1, 100)])],
+  },
+  corvus_night_surge: {
+    close: false, // Bầy Quạ: đứng yên dang tay, thân loãng dần thành đàn quạ rồi tụ lại
+    shot: { color: V.c, size: 0.34, arc: 1.4, flight: 300, all: true },
+    keys: (c) => [
+      { t: c.first - 520, y: 0.2, sy: 1.06, f: C(1) },
+      ...each(c, (t, i, pre, post) => [{ t: pre(180), y: 0.5, tilt: -0.2, sx: 1.1, f: C(2) }, { t: pre(60), y: 0.6, a: 0.45, sx: 1.2, f: C(3) }, { t, x: 0.2, y: 0.5, a: 0.3, sx: 1.3, tilt: 0.1 * alt(i), f: C(3), e: 'i' }, { t: post(200), y: 0.4, a: 0.7, f: C(4) }]),
+    ],
+    hit: (_i, _n, last) => [fx.burst(V.hi, 'targets'), fx.debris('stars', 8, 'targets', 2), ...(last ? [fx.ring(8, V.c, 'center', 560), fx.shake(0.2, 180)] : [])],
+  },
+  cor_ult_abyss_Bell: {
+    close: false, // bay lên trăng, ba hồi chuông lắc người, hồi cuối rơi cùng quả chuông
+    keys: (c) => [
+      { t: c.first - 820, sx: 1.1, sy: 0.84, f: D(1) }, { t: c.first - 640, sy: 0.12, sx: 1.3, a: 0, f: D(1), e: 'i' }, { t: c.first - 600, y: 2.8, sx: 0.2, a: 0, e: 's' }, { t: c.first - 380, y: 3, sx: 1, f: C(1), e: 'o' },
+      ...each(c, (t, i, pre, post, last) => last
+        ? [{ t: pre(380), x: 0.5, y: 3.6, tilt: -0.24, f: A(1) }, { t: pre(140), x: 0.6, y: 3.8, tilt: -0.36, sy: 1.12, f: A(1), shake: 0.03 }, { t, x: 1.4, y: 1.2, tilt: 0.5, sx: 1.2, f: A(2), e: 'i' as Ease }, { t: post(240), x: 0.8, y: 0.1, sy: 0.84, f: A(3), e: 'o' as Ease }]
+        : [{ t: pre(100), x: -0.3 * alt(i), y: 3, tilt: -0.3 * alt(i), f: C(2) }, { t, x: 0.3 * alt(i), y: 3.1, tilt: 0.3 * alt(i), f: C(3), e: 'i' as Ease }, { t: post(80), y: 3, f: C(4) }]),
+      { t: c.last + 360, x: 0.3, f: G(2) },
+    ],
+    emit: ({ now, beatT }) => (now < beatT[beatT.length - 1] ? [fx.motes(1, V.c, 3), fx.debris('stars', 1, 'center', 0.4, 3)] : []),
+    hit: (i, _n, last) => last
+      ? [fx.ring(4, V.hi), fx.ring(9, V.c, 'target', 760), fx.sparks(20, V.hi), fx.debris('stars', 22, 'target', 4), fx.shake(0.42, 360)]
+      : [fx.ring(2 + i, V.c), fx.debris('stars', 6), fx.shake(0.1, 100)],
+  },
+});
+
+// ===================================================================== 8. Rhea — lao thẳng, nhảy thật cao
+
+const R = PAL.ignis_valkyrie;
+const RHEA = kit('ignis_valkyrie', {
+  ign_basic: {
+    close: true, // đâm dài hết tầm tay, rút thương, đâm nữa
+    keys: (c) => [
+      { t: c.first - 560, x: -0.2, tilt: -0.1, f: A(0) },
+      ...each(c, (t, i, pre, post) => [{ t: pre(150), x: -0.75, sx: 0.9, sy: 1.02, tilt: -0.12, f: A(1) }, { t, x: 0.35 + i * 0.25, sx: 1.48, sy: 0.88, tilt: 0.06, f: A(2), e: 'i' }, { t: post(110), x: 0.3 + i * 0.2, sx: 1.36, sy: 0.9, f: A(2) }, { t: post(170), x: -0.1, f: A(3) }]),
+    ],
+    hit: () => [fx.debris('embers', 7), fx.burst(R.c), fx.sparks(5, R.hi)],
+  },
+  ign_magma_dive: {
+    close: true, // nhảy vọt khỏi màn hình, cắm thẳng đứng xuống, đất nổ lần hai
+    keys: (c) => [
+      { t: c.first - 820, sx: 1.2, sy: 0.74, f: A(0), shake: 0.03 }, { t: c.first - 640, sx: 0.84, sy: 1.26, y: 1.2, f: D(2), e: 'i' }, { t: c.first - 420, y: 5.4, sy: 1.16, f: D(2), e: 'o' }, { t: c.first - 190, x: 1, y: 5.4, tilt: 0.3, f: A(1) },
+      ...each(c, (t, i, pre, post) => i === 0
+        ? [{ t, x: 1.2, y: 0, tilt: 0.5, sx: 1.24, sy: 0.74, f: A(2), e: 'i' as Ease }, { t: post(90), x: 1.2, tilt: 0.46, sx: 1.16, sy: 0.8, f: A(2), shake: 0.03 }]
+        : [{ t: pre(80), x: 1.1, tilt: 0.3, sy: 0.82, f: A(2) }, { t, x: 0.2, y: 0.9, tilt: -0.3, f: D(3), e: 'o' as Ease }, { t: post(200), x: -0.8, y: 0, sy: 0.88, f: A(4) }]),
+    ],
+    emit: ({ rel }) => (rel > -700 && rel < 0 ? [fx.debris('embers', 2, 'self', -0.5, 0.6)] : []),
+    hit: (i) => (i === 0 ? [fx.ring(3, R.c), fx.burst(R.hi), fx.shake(0.28, 220)] : [fx.pillar(R.c), fx.ring(5, R.hi, 'target', 520), fx.debris('embers', 18, 'target', 4), fx.shake(0.2, 170)]),
+  },
+  ign_cinder_sweep: {
+    close: true, // chạy vòng cung, quét ngang thương sát đất, quét ngược lại
+    keys: (c) => [
+      { t: c.first - 500, z: -1.4, tilt: 0.26, sx: 1.12, sy: 0.88, f: D(1) },
+      ...each(c, (t, i, pre, post) => [{ t: pre(170), x: 0.3, z: -1.5 * alt(i), tilt: -0.16, sy: 0.9, f: A(1) }, { t, x: 0.9, z: 0.2 * alt(i), sx: 1.36, sy: 0.82, tilt: 0.26, f: A(2), e: 'i' }, { t: post(170), x: 0.4, z: 1.5 * alt(i), sx: 1.14, sy: 0.9, f: A(3), e: 'o' }]),
+      { t: c.last + 300, x: -0.2, f: G(3) },
+    ],
+    hit: (i, _n, last) => [fx.slash(i % 2 ? Math.PI : 0, 2, R.c, 'targets', 0.6), fx.ring(7, R.c, 'center', 380), fx.debris('embers', 8, 'targets', 2), ...(last ? [fx.shake(0.2, 170)] : [])],
+  },
+  ignis_valkyrie_surge: {
+    close: false, // Biển Lửa: từng bước dậm tiến, lửa dâng theo bước chân
+    keys: (c) => [
+      { t: c.first - 640, sx: 1.08, sy: 0.9, f: A(0), shake: 0.03 },
+      ...each(c, (t, i, pre, post, last) => [{ t: pre(240), x: stride(i) * 0.7, y: 0.3, tilt: -0.14, sy: 1.08, f: A(1) }, { t: pre(80), x: 0.3 + stride(i) * 0.7, y: last ? 1.4 : 0.6, tilt: -0.2, f: D(2) }, { t, x: 0.7 + stride(i) * 0.7, y: 0, tilt: 0.3, sx: 1.26, sy: 0.78, f: A(2), e: 'i' }, { t: post(190), x: 0.7 + stride(i) * 0.7, tilt: 0.2, sx: 1.1, f: A(3) }]),
+      { t: c.last + 320, x: 1.4, f: G(3) },
+    ],
+    emit: () => [fx.debris('embers', 2, 'self', 1.4, 1)],
+    hit: (i, _n, last) => [fx.ring(6 + i * 3, R.c, 'self', 460), fx.burst(R.hi, 'targets'), fx.debris('embers', 9, 'targets', 3.2), fx.shake(last ? 0.3 : 0.14, last ? 260 : 130)],
+  },
+  ign_ult_valkyrie_star: {
+    close: true, // vọt lên như sao băng ngược, gọi thương lửa rơi từng mũi, rồi chính mình là mũi cuối
+    keys: (c) => [
+      { t: c.first - 980, sx: 1.18, sy: 0.74, f: A(0), shake: 0.04 }, { t: c.first - 620, sx: 0.8, sy: 1.3, y: 0.8, f: D(2), e: 'i' }, { t: c.first - 260, y: 4.2, f: C(2), e: 'o' },
+      ...each(c, (t, i, pre, post, last) => last
+        ? [{ t: pre(300), x: 0.2, y: 5.2, tilt: -0.1, f: A(1) }, { t: pre(120), x: 0.4, y: 5.6, tilt: 0.3, sy: 1.1, f: A(1) }, { t, x: 1.3, y: 0, tilt: 0.56, sx: 1.4, sy: 0.64, f: A(2), e: 'i' as Ease }, { t: t + 240, x: 1.3, tilt: 0.4, sx: 1.2, sy: 0.8, f: A(2) }, { t: t + 340, x: 0.6, f: G(3) }]
+        : [{ t: pre(160), y: 4.2, tilt: -0.24, f: C(2) }, { t: pre(60), y: 4.4, tilt: -0.34 * alt(i), f: C(3) }, { t, y: 4.1, x: 0.3, tilt: 0.3, sx: 1.1, f: A(2), e: 'i' as Ease }, { t: post(150), y: 4.2, f: C(4) }]),
+    ],
+    emit: () => [fx.debris('embers', 2, 'self', -0.4, 1)],
+    hit: (_i, _n, last) => last
+      ? [fx.pillar(R.hi, 'center'), fx.ring(4, R.hi, 'center'), fx.ring(10, R.c, 'center', 740), fx.debris('embers', 26, 'center', 5, 3), fx.shake(0.42, 360)]
+      : [fx.burst(R.hi, 'targets'), fx.ring(2, R.c, 'targets'), fx.debris('embers', 6, 'targets', 2.5), fx.shake(0.12, 110)],
+  },
+});
+
+// ===================================================================== 9. Mara — đứng xa quất roi, vẫy như nhạc trưởng
+
+const W = PAL.marina_abyss;
+const MARA = kit('marina_abyss', {
+  mar_basic: {
+    close: true, // dừng cách một sải roi, quất qua vai rồi quất ngược
+    keys: (c) => [
+      { t: c.first - 480, x: -0.9, f: A(0) },
+      ...each(c, (t, i, pre, post) => [{ t: pre(200), x: -1.7, tilt: -0.3, z: 0.3 * alt(i), f: A(1) }, { t: pre(60), x: -1.6, tilt: -0.1, spin: i * 0, f: A(4) }, { t, x: -1.1, tilt: 0.28, sx: 1.14, f: A(2), e: 'i' }, { t: post(120), x: -1.3, tilt: 0.1, f: A(3) }]),
+      { t: c.last + 220, x: -1.6, spin: 1, f: A(4) },
+    ],
+    hit: (i) => [fx.slash(i ? 2.8 : 0.2, 1.3, W.c), fx.debris('droplets', 8), fx.ring(1.3, W.hi)],
+  },
+  mar_vortex_bind: {
+    close: true, // quấn roi quanh địch, xoay gót kéo ba lần
+    keys: (c) => [
+      { t: c.first - 480, x: -1.2, f: A(1) },
+      ...each(c, (t, i, pre, post, last) => [{ t: pre(180), x: -1.1, tilt: 0.16, f: A(2) }, { t: pre(60), x: -1.3, spin: i + 0.4, f: A(3) }, { t, x: -1.9 - i * 0.25, spin: i + 1, tilt: -0.34, sx: 1.12, sy: 0.92, f: A(3), e: 'o' }, { t: post(150), x: -1.7, spin: i + 1, tilt: -0.2, f: last ? A(4) : A(3), shake: 0.02 }]),
+    ],
+    emit: ({ rel }) => (rel > -400 ? [fx.ring(2.6, W.c, 'target', 300)] : []),
+    hit: (i, n, last) => [fx.ring(Math.max(1, 3.4 - i * (2.4 / Math.max(1, n))), W.hi), fx.debris('droplets', 8, 'target', 1.5), fx.burst(W.c), ...(last ? [fx.shake(0.18, 160)] : [])],
+  },
+  mar_abyss_geyser: {
+    close: false, // quỳ chạm đất, nhấc tay lên: cột nước dựng
+    keys: (c) => [
+      { t: c.first - 560, sy: 0.96, f: C(0) },
+      ...each(c, (t, i, pre, post) => [{ t: pre(320), x: 0.2, sy: 0.7, sx: 1.16, tilt: 0.3, f: A(1) }, { t: pre(90), x: 0.2, sy: 0.66, sx: 1.2, tilt: 0.34, f: A(1), shake: 0.02 }, { t, sy: 1.2, sx: 0.94, y: 0.35 + i * 0.2, tilt: -0.16, f: C(3), e: 'o' }, { t: post(220), sy: 1.04, y: 0.1, f: C(4) }]),
+    ],
+    hit: (i, _n, last) => [fx.pillar(i ? W.hi : W.c), fx.debris('droplets', 14, 'targets', 5, 0.8), fx.ring(2.4, W.c, 'targets'), fx.shake(last ? 0.22 : 0.14, 160)],
+  },
+  marina_abyss_surge: {
+    close: false, // Hải Lưu Ngầm: lắc hông theo sóng, roi vẽ số tám
+    keys: (c) => [
+      { t: c.first - 480, f: C(0) },
+      ...each(c, (t, i, pre, post, last) => [{ t: pre(220), x: -0.2, z: -0.5 * alt(i), tilt: -0.2, f: A(4) }, { t: pre(70), z: 0.2 * alt(i), y: 0.2, spin: i + 0.5, f: A(1) }, { t, x: 0.4, z: 0.6 * alt(i), spin: i + 1, tilt: 0.24, sx: 1.16, f: A(2), e: 'i' }, { t: post(170), x: 0.3, z: 0.5 * alt(i), spin: i + 1, f: last ? C(2) : A(3) }]),
+    ],
+    hit: (i, _n, last) => [fx.ring(6 + i * 3, W.c, 'center', 480), fx.burst(W.c, 'targets'), fx.debris('droplets', 7, 'targets', 2.4), ...(last ? [fx.shake(0.22, 190)] : [])],
+  },
+  mar_ult_maelstrom: {
+    close: false, // đứng trên bục nước, vẫy trái vẫy phải như chỉ huy dàn nhạc, nhịp cuối dang rộng hai tay
+    keys: (c) => [
+      { t: c.first - 900, sy: 0.94, f: C(0) }, { t: c.first - 480, y: 1.3, sy: 1.04, f: C(1), e: 'o' },
+      ...each(c, (t, i, pre, post, last) => last
+        ? [{ t: pre(320), y: 1.1, sy: 0.86, tilt: 0.2, f: C(2) }, { t: pre(90), y: 1, sy: 0.82, f: C(2), shake: 0.02 }, { t, y: 2.4, sy: 1.16, sx: 1.16, tilt: -0.2, f: C(3), e: 'o' as Ease }, { t: post(260), y: 2.1, spin: 1, f: C(3) }]
+        : [{ t: pre(170), y: 1.3, z: 0.35 * alt(i), tilt: -0.26 * alt(i), f: C(1) }, { t, y: 1.5, z: -0.35 * alt(i), tilt: 0.28 * alt(i), sx: 1.08, f: i % 2 ? C(4) : C(2), e: 'i' as Ease }, { t: post(140), y: 1.4, f: C(3) }]),
+    ],
+    emit: () => [fx.debris('droplets', 2, 'center', 2, 3), fx.ring(3, W.c, 'center', 300)],
+    hit: (i, _n, last) => last
+      ? [fx.ring(12, W.c, 'center', 820), fx.ring(6, W.hi, 'center', 560), fx.burst(W.hi, 'targets'), fx.debris('droplets', 30, 'center', 5, 3), fx.shake(0.36, 320)]
+      : [fx.ring(5 + i * 2, W.c, 'center', 500), fx.debris('droplets', 8, 'targets', 3), fx.shake(0.12, 120)],
+  },
+});
+
+// ===================================================================== 10. Aurelia — chậm mà nặng, treo mình trên không
+
+const U = PAL.aurelia_eclipse;
+const MOON = 0xd8e2fa;
+/** một nhát đại kiếm: kéo kiếm ra sau thật lâu, bổ, kiếm lún xuống */
+const cleave = (t: number, i: number, pre: (ms: number) => number, post: (ms: number) => number, y = 0): Key[] => [
+  { t: pre(400), x: -0.3, z: -0.35 * alt(i), tilt: -0.14, f: A(0) }, { t: pre(150), x: -0.5, y, z: -0.5 * alt(i), tilt: -0.4, sx: 0.94, sy: 1.1, f: A(1) }, { t: pre(70), x: -0.45, y: y * 1.05, z: -0.5 * alt(i), tilt: -0.42, sy: 1.12, f: A(1) },
+  { t, x: 0.45, y: 0, z: 0.2 * alt(i), tilt: 0.46, sx: 1.34, sy: 0.8, f: A(2), e: 'i' }, { t: post(200), x: 0.45, z: 0.2 * alt(i), tilt: 0.4, sx: 1.24, sy: 0.84, f: A(2) }, { t: post(300), x: 0.1, tilt: 0.1, f: A(3) },
+];
+const AURELIA = kit('aurelia_eclipse', {
+  aur_basic: {
+    close: true, // hai nhát bổ dài hơi: trăng trước, mặt trời sau
+    keys: (c) => [...each(c, (t, i, pre, post) => cleave(t, i, pre, post)), { t: c.last + 380, x: -0.1, f: C(3) }],
+    hit: (i, _n, last) => [fx.ring(2, i % 2 ? U.c : MOON), fx.debris('glints', 8), fx.burst(i % 2 ? U.hi : MOON), fx.shake(last ? 0.22 : 0.14, 160)],
+  },
+  aur_solar_cleave: {
+    close: true, // ba đường kiếm: bổ, vớt lên, rồi treo mình trên cao bổ xuống
+    keys: (c) => each(c, (t, i, pre, post, last) => last ? cleave(t, i, pre, post, 2.4)
+      : i % 2 === 0 ? cleave(t, i, pre, post)
+        : [{ t: pre(230), x: 0.2, sy: 0.82, tilt: 0.34, f: A(3) }, { t, x: 0.5, y: 0.8, sy: 1.2, tilt: -0.3, f: C(3), e: 'o' }, { t: post(180), x: 0.4, y: 0.9, tilt: -0.24, f: C(3) }]),
+    hit: (i, _n, last) => [fx.slash([0.5, 2, -Math.PI / 2][i % 3], 1.4 + i * 0.3, i % 2 ? MOON : U.hi), ...(last ? [fx.pillar(U.hi), fx.ring(4.4, U.c), fx.shake(0.3, 260)] : [fx.debris('glints', 8), fx.shake(0.14, 130)])],
+  },
+  aur_eclipse_nova: {
+    close: false, // lơ lửng dang kiếm, mỗi nhịp một vành sáng toả ra
+    keys: (c) => [
+      { t: c.first - 640, sy: 0.92, f: C(0) },
+      ...each(c, (t, i, pre, post) => [{ t: pre(300), y: 0.8 + i * 0.3, tilt: -0.1, sx: 0.94, f: C(2) }, { t: pre(60), y: 1 + i * 0.3, sx: 0.88, sy: 1.1, f: C(2) }, { t, y: 1.1 + i * 0.35, sx: 1.2, sy: 1, f: C(3), e: 'o' }, { t: post(260), y: 1 + i * 0.35, f: C(4) }]),
+    ],
+    emit: () => [fx.motes(2, U.c, 2.5)],
+    hit: (i, _n, last) => [fx.ring(8 + i * 2, i % 2 ? MOON : U.c, 'self', 480), fx.burst(i % 2 ? MOON : U.hi, 'targets'), fx.debris('glints', 8, 'targets', 2), fx.shake(last ? 0.22 : 0.12, 150)],
+  },
+  aurelia_eclipse_surge: {
+    close: true, // Hai Vầng Va: nhảy sang trái giáng trăng, nhảy sang phải giáng mặt trời
+    keys: (c) => each(c, (t, i, pre, post) => [{ t: pre(460), x: -0.4, z: -1 * alt(i), sy: 0.86, f: A(0) }, { t: pre(160), x: 0.2, y: 2.3, z: -0.8 * alt(i), tilt: -0.4, sy: 1.1, f: A(1), e: 'o' }, { t: pre(80), x: 0.3, y: 2.4, z: -0.7 * alt(i), tilt: -0.42, sy: 1.12, f: A(1) }, { t, x: 1, y: 0, z: 0.4 * alt(i), tilt: 0.5, sx: 1.36, sy: 0.72, f: A(2), e: 'i' }, { t: post(300), x: 1, z: 0.4 * alt(i), tilt: 0.42, sx: 1.2, sy: 0.84, f: A(2) }]),
+    hit: (i, _n, last) => [fx.ring(5 + i * 4, i % 2 ? U.c : MOON, 'center', 520), fx.burst(i % 2 ? U.hi : MOON, 'targets'), fx.debris('glints', 10, 'targets', 3), fx.shake(last ? 0.36 : 0.22, last ? 320 : 200)],
+  },
+  aur_ult_judgement: {
+    close: true, // bay lên che mặt trời, đứng lặng trên cao, mỗi nhịp hạ một tầng, nhát cuối bổ dọc cả sân
+    keys: (c) => [
+      { t: c.first - 1000, sy: 0.86, sx: 1.08, f: C(0), shake: 0.02 }, { t: c.first - 300, y: 4.4, f: C(2), e: 'o' },
+      ...each(c, (t, i, pre, post, last) => last
+        ? [{ t: pre(460), x: 0, y: 4.6, tilt: -0.1, f: C(3) }, { t: pre(160), x: 0.1, y: 5, tilt: -0.44, sy: 1.14, f: A(1) }, { t: pre(90), x: 0.1, y: 5, tilt: -0.46, sy: 1.16, f: A(1) }, { t, x: 1, y: 0, tilt: 0.56, sx: 1.44, sy: 0.64, f: A(2), e: 'i' as Ease }, { t: t + 300, x: 1, tilt: 0.48, sx: 1.26, sy: 0.78, f: A(2) }, { t: t + 400, x: 0.4, f: A(3) }]
+        : [{ t: pre(260), y: 4.4 - i * 0.2, tilt: -0.14, f: C(2) }, { t, y: 4.2 - i * 0.2, z: 0.3 * alt(i), sx: 1.14, tilt: 0.14, f: C(3), e: 'i' as Ease }, { t: post(240), y: 4.4 - i * 0.2, f: C(4) }]),
+    ],
+    emit: () => [fx.motes(2, U.c, 3.5)],
+    hit: (i, _n, last) => last
+      ? [fx.pillar(U.hi, 'center'), fx.ring(5, U.hi, 'center'), fx.ring(12, U.c, 'center', 840), fx.sparks(22, U.hi, 'targets'), fx.debris('glints', 30, 'center', 5, 3), fx.shake(0.46, 400)]
+      : [fx.burst(i % 2 ? MOON : U.hi, 'targets'), fx.ring(2.4, i % 2 ? MOON : U.c, 'targets'), fx.debris('glints', 8, 'targets', 3), fx.shake(0.14, 130)],
+  },
+});
+
+// ===================================================================== 11. Soren — đứng im như tượng rồi đâm
+
+const Z = PAL.seraph_glacier;
+/** giữ bất động tuyệt đối (không run) tới sát nhịp rồi bung */
+const statue = (t: number, pre: (ms: number) => number, hold: number, pose: Partial<Key>): Key[] => [{ ...pose, t: pre(hold) }, { ...pose, t: pre(55) }];
+const SOREN = kit('seraph_glacier', {
+  ser_basic: {
+    close: true, // bước tới sau khiên, đâm qua vai khiên, gạt ngang
+    keys: (c) => [
+      { t: c.first - 560, x: -0.1, f: G(0) }, { t: c.first - 300, x: -0.2, tilt: 0.08, f: G(1) },
+      ...each(c, (t, i, pre, post) => [...statue(t, pre, 230, { x: -0.35, sy: 0.96, f: G(i % 2 ? 2 : 1) }), { t, x: 0.5, sx: 1.22, tilt: i % 2 ? 0.28 : 0.08, f: A(2), e: 'i' }, { t: post(150), x: 0.45, sx: 1.14, tilt: 0.06, f: A(2) }]),
+      { t: c.last + 260, x: 0, f: G(2) },
+    ],
+    hit: (i) => [fx.slash(i % 2 ? -0.4 : 0, 1, Z.hi), fx.debris('shards', 8), fx.sparks(4, Z.hi)],
+  },
+  ser_shatter_lance: {
+    close: false, // ba bước đà, ném thương băng; mỗi lần bước thêm một bước
+    shot: { color: Z.hi, size: 0.5, arc: 0.3, flight: 300 },
+    keys: (c) => [
+      { t: c.first - 640, x: -0.6, f: A(0) },
+      ...each(c, (t, i, pre, post) => [...statue(t, (ms) => pre(Math.max(300, ms + 300)), 240, { x: -0.8 + i * 0.35, tilt: -0.34, sx: 0.96, sy: 1.06, f: A(1) }), { t: pre(290), x: 0.1 + i * 0.4, sx: 1.22, tilt: 0.3, f: A(2), e: 'i' }, { t: pre(110), x: 0.1 + i * 0.4, tilt: 0.2, f: A(3) }, { t: post(100), x: i * 0.3, f: A(3) }]),
+      { t: c.last + 260, x: 0.4, f: G(2) },
+    ],
+    hit: (i, _n, last) => [fx.burst(Z.hi), fx.debris('shards', 10 + i * 4), ...(last ? [fx.pillar(Z.hi), fx.ring(3.8, Z.c), fx.shake(0.24, 200)] : [fx.ring(1.6, Z.c)])],
+  },
+  seraph_glacier_surge: {
+    close: false, // Nứt Sông Băng: quỳ cắm kiếm, bất động, mặt đất nứt theo từng nhịp
+    keys: (c) => [
+      { t: c.first - 700, sy: 1.04, f: A(1) }, { t: c.first - 440, x: 0.2, y: 0.5, tilt: -0.3, sy: 1.1, f: A(1) },
+      ...each(c, (t, i, pre, post) => [...statue(t, pre, 260, { x: 0.3, y: i ? 0 : 0.6, sy: i ? 0.82 : 1.08, tilt: i ? 0.3 : -0.32, f: i ? A(2) : A(1) }), { t, x: 0.4, y: 0, sx: 1.2 + i * 0.05, sy: 0.74, tilt: 0.36, f: A(2), e: 'i' }, { t: post(200), x: 0.4, sx: 1.12, sy: 0.8, tilt: 0.32, f: A(2) }]),
+      { t: c.last + 330, x: 0.1, f: G(1) },
+    ],
+    hit: (i, _n, last) => [fx.ring(6 + i * 3, Z.c, 'self', 520), fx.debris('shards', 9, 'targets', 2.8), fx.burst(Z.hi, 'targets'), fx.shake(last ? 0.3 : 0.16, last ? 280 : 160)],
+  },
+  ser_ult_eternal_winter: {
+    close: false, // giơ kiếm đứng giữa bão tuyết, từng nhịp một tầng băng dựng, nhịp cuối vung kiếm cho vỡ tất cả
+    keys: (c) => [
+      { t: c.first - 980, sy: 0.96, f: G(0) }, { t: c.first - 520, y: 0.5, sy: 1.06, f: C(2), e: 'o' },
+      ...each(c, (t, i, pre, post, last) => last
+        ? [...statue(t, pre, 420, { y: 0.3, tilt: -0.3, sy: 1.1, f: A(1) }), { t, x: 1, y: 0, sx: 1.36, sy: 0.84, tilt: 0.34, f: A(2), e: 'i' as Ease }, { t: t + 280, x: 1, sx: 1.2, tilt: 0.26, f: A(2) }, { t: t + 380, x: 0.4, f: G(2) }]
+        : [...statue(t, pre, 260, { y: 0.5 + i * 0.1, sy: 1.06, f: C(2) }), { t, y: 0.6 + i * 0.12, sy: 1.14, sx: 1.06, f: C(3), e: 's' as Ease }, { t: post(240), y: 0.6 + i * 0.12, sy: 1.1, f: C(3) }]),
+    ],
+    emit: () => [fx.debris('shards', 2, 'center', 0.2, 4)],
+    hit: (i, _n, last) => last
+      ? [fx.ring(12, Z.hi, 'center', 900), fx.burst(Z.hi, 'targets'), fx.sparks(16, Z.hi, 'targets'), fx.debris('shards', 30, 'center', 5, 3), fx.shake(0.42, 360)]
+      : [fx.pillar(Z.c), fx.ring(4 + i * 3, Z.c, 'center', 600), fx.debris('shards', 8, 'targets', 3), fx.shake(0.12, 120)],
+  },
+});
+
+// ===================================================================== 12. Luma — nhảy cóc từng giây, tua ngược
+
+const T = PAL.lumina_chrono;
+/** chuỗi tư thế nhảy bậc (như kim giây) từ `from` tới `to` */
+const ticks = (from: number, to: number, poses: Partial<Key>[]): Key[] => poses.map((p, i) => ({ ...p, t: from + ((to - from) * i) / Math.max(1, poses.length - 1), e: 's' as Ease }));
+const LUMA = kit('lumina_chrono', {
+  lum_basic: {
+    close: false, // nhích từng nấc, bắn hạt giờ; nhịp sau tua ngược về chỗ cũ rồi bắn lại
+    shot: { color: T.hi, size: 0.36, arc: 0.7, flight: 260 },
+    keys: (c) => each(c, (t, i, pre, post) => [
+      ...ticks(pre(540), pre(290), i % 2 ? [{ x: 0.7, y: 0.5, f: C(4) }, { x: 0.4, y: 0.45, f: C(3) }, { x: 0.1, y: 0.35, f: C(2) }, { x: -0.2, y: 0.3, f: C(1) }] : [{ y: 0.2, f: C(0) }, { x: -0.1, y: 0.3, f: C(1) }, { x: -0.2, y: 0.4, f: C(1) }, { x: -0.3, y: 0.4, f: C(2) }]),
+      { t: pre(240), x: 0.6, y: 0.5, tilt: 0.2, f: C(3), e: 's' }, { t, x: 0.7, y: 0.5, f: C(4), e: 's' }, { t: post(140), x: 0.5, y: 0.45, f: C(4), e: 's' },
+    ]),
+    hit: () => [fx.burst(T.hi), fx.debris('stars', 7), fx.ring(1.3, T.c)],
+  },
+  lum_starfall_prism: {
+    close: false, // Vọng Âm: bay lên theo bậc, hạ trượng; một bóng của giây trước làm lại y hệt
+    shot: { color: T.hi, size: 0.5, arc: 0, flight: 420, sky: true, all: true },
+    keys: (c) => each(c, (t, i, pre, post) => [
+      ...ticks(pre(560), pre(160), [{ y: 0.3, f: C(1) }, { y: 0.8, f: C(2) }, { y: 1.3, f: C(2) }, { y: 1.7, f: C(3) }]),
+      { t: pre(60), y: 1.8, tilt: -0.16, f: C(3) }, { t, x: 0.3, y: 1.1, tilt: 0.3, sx: 1.12, a: i ? 0.6 : 1, f: A(2), e: 'i' }, { t: post(200), x: 0.2, y: 1, a: i ? 0.8 : 1, f: A(3) },
+    ]),
+    emit: () => [fx.debris('stars', 2, 'center', 0.3, 3.4)],
+    hit: (i, _n, last) => [fx.burst(T.hi, 'targets'), fx.ring(2 + i * 0.6, T.c, 'targets'), fx.debris('stars', 8, 'targets', 2.5), ...(last ? [fx.shake(0.2, 180)] : [])],
+  },
+  lumina_chrono_surge: {
+    close: false, // Mưa Sao Lệch Giờ: lúc đứng hình, lúc nhảy vụt, không nhịp nào giống nhịp nào
+    shot: { color: T.hi, size: 0.42, arc: 0, flight: 260, sky: true, all: true },
+    keys: (c) => [
+      { t: c.first - 420, y: 0.4, f: C(1) },
+      ...each(c, (t, i, pre, post) => [{ t: pre(170), x: -0.5 + i * 0.2, y: 0.8, z: 0.6 * alt(i), f: C(2), e: 's' }, { t, x: 0.3 + i * 0.15, y: 1.1, z: -0.6 * alt(i), tilt: 0.14, f: C(3), e: 's' }, { t: post(220), x: 0.3 + i * 0.15, y: 1.1, z: -0.6 * alt(i), f: C(4), e: 's' }]),
+      ...ticks(c.last + 160, c.last + 420, [{ x: 0.6, y: 0.8, f: C(4) }, { x: 0.3, y: 0.5, f: C(3) }, { x: 0.1, y: 0.2, f: C(2) }]),
+    ],
+    hit: (_i, _n, last) => [fx.burst(T.hi, 'targets'), fx.debris('stars', 7, 'targets', 2.4), ...(last ? [fx.ring(9, T.c, 'center', 620), fx.shake(0.22, 200)] : [fx.ring(2, T.c, 'targets')])],
+  },
+});
+
+// ===================================================================== 13. Jung — rút kiếm chớp, biến mất, đá gót
+
+const J = PAL.jung_afterglow;
+const GOLD = 0xffd76a;
+const blink = (t: number, to: Partial<Key>): Key[] => [{ t: t - 60, sx: 0.06, a: 0, f: D(1), e: 'i' }, { ...to, t: t - 46, sx: 0.06, a: 0, e: 's' }];
+const JUNG = kit('jung_afterglow', {
+  jung_basic: {
+    close: true, // cúi thấp lướt tới, rút kiếm một đường, xoay gót đá móc, bổ gót
+    keys: (c) => [
+      { t: c.first - 560, sx: 1.1, sy: 0.82, tilt: 0.2, f: D(1) }, { t: c.first - 200, sx: 1.2, sy: 0.8, tilt: 0.34, f: D(1) },
+      ...each(c, (t, i, pre, post, last) => last && c.n > 1
+        ? [{ t: pre(200), x: 0.1, y: 1.3, tilt: -0.3, sy: 1.1, f: D(2) }, { t, x: 0.5, y: 0, sx: 1.3, sy: 0.76, tilt: 0.34, f: A(4), e: 'i' as Ease }, { t: post(200), x: 0.4, sx: 1.1, sy: 0.9, f: A(4) }]
+        : i % 2 === 0 ? [{ t: pre(80), x: -0.3, sy: 0.84, f: A(1) }, { t, x: 1.1, sx: 1.4, sy: 0.84, tilt: 0.16, f: A(3), e: 'i' as Ease }, { t: post(80), x: 1.1, sx: 1.2, f: A(3) }]
+          : [{ t: pre(160), x: 0.9, spin: 0, y: 0.1, f: D(1) }, { t, x: 0.6, y: 0.5, spin: 1, tilt: -0.2, f: D(2), e: 'l' as Ease }, { t: post(70), x: 0.5, y: 0.3, spin: 1, f: D(3) }]),
+      { t: c.last + 330, x: -0.3, f: G(5) },
+    ],
+    emit: ({ approach }) => (approach > 0 && approach < 1 ? [fx.motes(1, J.c, 0.6)] : []),
+    hit: (i, _n, last) => last ? [fx.slash(-Math.PI / 2, 1.6, J.hi), fx.ring(3, GOLD), fx.debris('glints', 10, 'target', 2.5), fx.shake(0.2, 160)] : i % 2 ? [fx.ring(2.2, J.c), fx.debris('embers', 8)] : [fx.slash(0.05, 1.6, J.hi), fx.sparks(10, J.hi), fx.shake(0.1, 90)],
+  },
+  jung_afterimage: {
+    close: true, // chớp mất – hiện: trước mặt, sau lưng, trên đầu; nhát cuối đứng sau lưng tra kiếm
+    keys: (c) => [
+      { t: c.first - 420, sx: 1.16, sy: 0.82, tilt: 0.3, f: D(1) },
+      ...each(c, (t, i, _pre, post, last) => {
+        const spot: Partial<Key> = last ? { x: -0.4 } : i % 3 === 0 ? { x: 0.2 } : i % 3 === 1 ? { x: 3, z: 0.6 } : { x: 1.6, y: 1.6 };
+        return [...blink(t, spot), last ? { t, x: 3.6, sx: 1.5, sy: 0.84, tilt: 0.1, f: A(3), e: 'i' as Ease } : { t, ...spot, sx: 1.26, tilt: 0.3 * alt(i), f: i % 2 ? A(2) : A(3), e: 'o' as Ease }, { ...spot, ...(last ? { x: 3.6 } : {}), t: post(last ? 280 : 110), f: last ? G(5) : A(4) }];
+      }),
+    ],
+    emit: () => [fx.motes(2, J.c, 0.4)],
+    hit: (i, _n, last) => last ? [fx.slash(0.4, 2.2, J.hi), fx.slash(2.4, 2, J.c), fx.ring(3.2, J.c), fx.sparks(18, GOLD), fx.shake(0.26, 210)] : [fx.slash(i % 2 ? 2.4 : 0.75, 1.4, i % 2 ? J.c : J.hi), fx.sparks(7, GOLD)],
+  },
+  jung_neon_cyclone: {
+    close: true, // lốc cước: xoay trên không, mỗi vòng một cú đá vòng cao hơn
+    keys: (c) => [
+      { t: c.first - 420, sx: 1.12, sy: 0.82, f: D(1) },
+      ...each(c, (t, i, pre, post, last) => [{ t: pre(160), x: 0.8, y: 0.5 + i * 0.4, spin: i, tilt: -0.1, f: D(1) }, { t, x: 1.2, y: 0.7 + i * 0.5, spin: i + 1, sx: 1.2, tilt: 0.24 * alt(i), f: i % 2 ? A(2) : D(2), e: 'l' }, { t: post(last ? 180 : 110), x: 1.1, y: last ? 1.8 : 0.8 + i * 0.45, spin: i + 1, f: D(3) }]),
+      { t: c.last + 340, x: 0.4, y: 0, sy: 0.84, sx: 1.1, f: A(5) },
+    ],
+    emit: () => [fx.ring(2.2, J.c, 'self', 260), fx.debris('embers', 2, 'self', 1.2, 1.4)],
+    hit: (i, _n, last) => [fx.slash(i * 2.1, 2, last ? J.hi : J.c, 'targets'), fx.ring(7 + i * 2, J.c, 'center', 420), fx.debris('embers', 8, 'targets', 2), fx.shake(0.12 + i * 0.05, 130)],
+  },
+  jung_afterglow_surge: {
+    close: true, // Vệt Đèn Đêm: vụt qua vụt lại như đèn xe, để lại vệt sáng
+    keys: (c) => [
+      { t: c.first - 460, sx: 1.2, sy: 0.8, tilt: 0.2, f: D(1) },
+      ...each(c, (t, i, pre, post, last) => [{ t: pre(110), x: i % 2 ? 3.8 : -0.8, z: 0.9 * alt(i), sx: 1.2, sy: 0.84, f: D(1) }, { t, x: i % 2 ? 0 : 3, z: -0.4 * alt(i), sx: 1.6, sy: 0.82, tilt: i % 2 ? -0.1 : 0.14, f: A(3), e: 'i' }, { t: post(last ? 220 : 80), x: i % 2 ? -0.6 : 3.6, z: -0.6 * alt(i), sx: 1.1, f: last ? G(5) : A(4), e: 'o' }]),
+    ],
+    emit: () => [fx.motes(2, J.c, 0.3)],
+    hit: (i, _n, last) => [fx.slash(0.2 * alt(i), 1.9, i % 2 ? J.c : J.hi, 'targets'), fx.sparks(6, GOLD, 'targets'), ...(last ? [fx.ring(8, J.c, 'center', 520), fx.shake(0.24, 200)] : [])],
+  },
+  jung_ult_daybreak: {
+    close: true, // bay lên cùng mặt trời, năm nhát chớp trên không, rồi bổ gót sấm rền
+    keys: (c) => [
+      { t: c.first - 900, sx: 1.14, sy: 0.76, tilt: 0.2, f: D(1), shake: 0.04 }, { t: c.first - 480, sx: 0.84, sy: 1.22, y: 0.6, f: D(2), e: 'i' }, { t: c.first - 170, y: 3.4, f: D(2), e: 'o' },
+      ...each(c, (t, i, pre, post, last) => last
+        ? [{ t: pre(380), x: 0.3, y: 4, spin: 1, tilt: -0.2, f: D(2) }, { t: pre(140), x: 0.4, y: 4.4, spin: 1, tilt: -0.34, sy: 1.14, f: D(2) }, { t, x: 1.4, y: 0, spin: 1, tilt: 0.4, sx: 1.46, sy: 0.64, f: A(4), e: 'i' as Ease }, { t: t + 240, x: 1.4, spin: 1, sx: 1.2, sy: 0.82, f: A(4) }, { t: t + 340, x: 0.4, spin: 1, f: G(5) }]
+        : [...blink(t, { x: 1 + 1.1 * alt(i), y: 3.2 + (i % 3) * 0.4, z: 0.5 * alt(i) }), { t, x: 1 - 0.6 * alt(i), y: 3 + (i % 3) * 0.4, z: -0.3 * alt(i), sx: 1.3, tilt: 0.44 * alt(i), f: i % 2 ? A(2) : A(3), e: 'o' as Ease }, { t: post(80), x: 1 - 0.8 * alt(i), y: 3.1 + (i % 3) * 0.4, f: A(4) }]),
+    ],
+    emit: ({ rel }) => (rel < -460 ? [fx.motes(4, GOLD, 3.6), fx.ring(2.4, J.c, 'self', 300)] : [fx.debris('embers', 2, 'center', 0.4, 4)]),
+    hit: (i, _n, last) => last
+      ? [fx.pillar(J.hi, 'center'), fx.ring(5, J.hi, 'center'), fx.ring(13, J.c, 'center', 900), fx.sparks(26, GOLD, 'targets'), fx.debris('embers', 34, 'center', 6, 3.2), fx.shake(0.5, 420)]
+      : [fx.slash(i * 1.05 + 0.4, 2.2, i % 2 ? J.c : J.hi, 'targets'), fx.sparks(8, J.hi, 'targets'), fx.shake(0.1, 100)],
+  },
+});
+
+export const HERO_CHOREO: Record<string, SkillChoreo> = {
+  ...MIRAN, ...KAREN, ...PARK, ...SE_OK, ...KAI, ...NERIO, ...CORVIN, ...RHEA, ...MARA, ...AURELIA, ...SOREN, ...LUMA, ...JUNG,
 };
+
+/**
+ * Khung sprite (hàng, cột) của anh hùng khi tung `skillId` tại thời điểm `nowMs`.
+ * Trả undefined khi chiêu không có vũ đạo riêng hoặc không có nhịp: bên gọi giữ khung cũ.
+ */
+export function heroChoreoFrame(skillId: string | undefined, nowMs: number, startMs: number, beats: readonly number[]): { row: number; frame: number } | undefined {
+  const ch = skillId ? HERO_CHOREO[skillId] : undefined;
+  if (!ch?.frame || !beats.length) return undefined;
+  return ch.frame(nowMs, beats.map((b) => startMs + b));
+}
+
+/** Tư thế battle2 của anh hùng khi tung `skillId`; `undefined` thì bên gọi giữ khung cũ. */
+export function heroChoreoCell(skillId: string | undefined, nowMs: number, startMs: number, beats: readonly number[]): PoseCell | undefined {
+  if (!skillId || !beats.length) return undefined;
+  return skillCell(skillId, nowMs, beats.map((b) => startMs + b));
+}
+
+/** Mọi hiệu ứng pixelfx của một anh hùng, để nạp trước khi vào trận. */
+export function heroFxIds(heroId: string): string[] {
+  const who = heroShort(heroId);
+  if (!who) return [];
+  const { spark, burst, ground, swing, heal } = HERO_SIDE[heroId];
+  // hiệu ứng riêng trước, lớp phụ dùng chung sau
+  return [...Object.keys(FX_HIT).filter((n) => n.startsWith(who + '-')).map((n) => 'astral-heroes/' + n), ...new Set([spark, burst, ground, swing, ...(heal ? [heal] : [])])];
+}
+
+/** Chiêu có vũ đạo nhưng chưa có hiệu ứng riêng (để kiểm thử). */
+export const choreoWithoutCues = (): string[] => Object.keys(HERO_CHOREO).filter((id) => !CUE_SKILLS.includes(id));
+
+// ===================================================================== kỹ năng hỗ trợ (không có nhịp đánh)
+
+type Gentle = (p: { c: number; hi: number; deb: DebrisStyle }) => ChoreoFx[];
+/** Cách "chúc phúc" riêng của từng người. */
+const SUPPORT_STYLE: Record<HeroId, Gentle> = {
+  gustave_blade: (p) => [fx.ring(2, p.c, 'targets', 520), fx.debris('leaves', 10, 'targets', 2.6, 0.8), fx.ring(6, p.c, 'center', 700)],
+  celine_prism: (p) => [fx.ring(1.8, PAINT[0], 'targets', 520), fx.ring(2.4, PAINT[1], 'targets', 640), fx.ring(3, PAINT[2], 'targets', 760), fx.debris(p.deb, 8, 'targets', 2.4, 0.6)],
+  bastian_aegis: (p) => [fx.ring(2.6, p.c, 'targets', 620), fx.debris(p.deb, 6, 'targets', 1.6, 0.5), fx.shake(0.14, 150)],
+  lyra_frostbow: (p) => [fx.debris(p.deb, 10, 'self', 1.2, 0.9), fx.ring(2, p.hi, 'self', 760), fx.motes(8, p.c, 1.6)],
+  kestrel_dune: (p) => [fx.debris(p.deb, 12, 'self', 1.6, 1.4), fx.ring(2.4, p.c, 'targets', 480), fx.ring(1.4, p.hi, 'self', 420)],
+  nereus_tide: (p) => [fx.ring(1.6, p.c, 'targets', 700), fx.ring(2.8, p.hi, 'targets', 980), fx.debris(p.deb, 9, 'targets', 2.8, 0.5)],
+  corvus_night: (p) => [fx.debris(p.deb, 8, 'self', 1, 0.8), fx.ring(2, p.c, 'self', 620)],
+  ignis_valkyrie: (p) => [fx.burst(p.c, 'self'), fx.debris(p.deb, 14, 'self', 3, 0.8), fx.ring(2.6, p.c, 'targets', 520)],
+  marina_abyss: (p) => [fx.ring(2.2, p.c, 'targets', 640), fx.ring(2.2, p.hi, 'targets', 860), fx.debris(p.deb, 8, 'targets', 2.2, 0.7)],
+  aurelia_eclipse: (p) => [fx.ring(2.6, MOON, 'targets', 620), fx.ring(2.6, p.c, 'targets', 900), fx.debris(p.deb, 10, 'targets', 2.4, 0.6)],
+  seraph_glacier: (p) => [fx.ring(2, p.hi, 'targets', 560), fx.debris(p.deb, 10, 'targets', 1.2, 0.4), fx.sparks(5, p.hi, 'targets')],
+  lumina_chrono: (p) => [fx.ring(1.4, p.c, 'targets', 360), fx.ring(2.2, p.c, 'targets', 720), fx.ring(3, p.hi, 'targets', 1080), fx.debris(p.deb, 8, 'targets', 2.4, 0.6)],
+  jung_afterglow: (p) => [fx.burst(GOLD, 'self'), fx.motes(14, p.c, 3.4), fx.ring(2.2, p.hi, 'self', 420)],
+};
+/** Chiêu hỗ trợ lớn: thêm vòng giữa sân và cột sáng. */
 const BIG_SUPPORT = new Set(['cel_ult_aurora_canvas', 'ner_ult_leviathan_hymn', 'lum_ult_symphony', 'ser_glacier_crown', 'bas_bulwark']);
 
 /** Hiệu ứng khi anh hùng `heroId` tung kỹ năng hỗ trợ `skillId`. */
 export function supportCastFx(heroId: string, skillId?: string): ChoreoFx[] {
-  return supportFx(HERO_ELEMENT[heroId] ?? 'Verdant', Boolean(skillId && BIG_SUPPORT.has(skillId)));
+  const id = (heroId in PAL ? heroId : 'gustave_blade') as HeroId;
+  const p = PAL[id];
+  playHeroStrike(id);
+  const list = SUPPORT_STYLE[id](p);
+  return skillId && BIG_SUPPORT.has(skillId) ? [...list, fx.ring(9, p.hi, 'center', 900), fx.pillar(p.hi, 'target'), fx.motes(10, p.c, 3)] : list;
 }
 
 /** (giữ tương thích) hiệu ứng hỗ trợ của Miran */
-export const SUPPORT_CAST_FX: ChoreoFx[] = supportFx('Verdant');
+export const SUPPORT_CAST_FX: ChoreoFx[] = SUPPORT_STYLE.gustave_blade(PAL.gustave_blade);

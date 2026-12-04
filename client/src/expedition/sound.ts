@@ -26,7 +26,39 @@ export type ExpeditionSfxKind =
   | 'charm_lucky'
   | 'comet_streak'
   | 'summon_burst'
-  | 'card_reveal';
+  | 'card_reveal'
+  // thao tác ra đòn
+  | 'cmd_tick'
+  | 'cmd_perfect'
+  | 'cmd_good'
+  | 'cmd_miss'
+  | 'guard_block'
+  // né đòn thời gian thực và Loạn Đả
+  | 'rt_warn'
+  | 'rt_warn_special'
+  | 'rt_jump'
+  | 'rt_close'
+  | 'rt_hit'
+  | 'assault_start'
+  | 'assault_weak'
+  // tiếng ra đòn theo loại vũ khí, mỗi Anh Hùng một tiếng
+  | StrikeSfxKind;
+
+export type StrikeSfxKind =
+  | 'strike_rapier'
+  | 'strike_pistol'
+  | 'strike_brush'
+  | 'strike_hammer'
+  | 'strike_bow'
+  | 'strike_twinblade'
+  | 'strike_tide'
+  | 'strike_scythe'
+  | 'strike_spear'
+  | 'strike_whip'
+  | 'strike_greatsword'
+  | 'strike_icesword'
+  | 'strike_clock'
+  | 'strike_katana';
 
 export type ExpeditionBgmMood = 'none' | 'overworld' | 'battle' | 'boss' | 'aurora_final';
 
@@ -90,6 +122,126 @@ function playTone(
   gain.connect(ctx.destination);
   osc.start(t0);
   osc.stop(t0 + durSec + 0.02);
+}
+
+let noiseBuf: AudioBuffer | null = null;
+
+/** Tiếng gió / va chạm: nhiễu trắng qua bộ lọc, tần số trượt từ `from` tới `to`. */
+function playNoise(durSec: number, gainPeak: number, from: number, to: number, delaySec = 0, q = 1.2, type: BiquadFilterType = 'bandpass'): void {
+  const ctx = getCtx();
+  if (!ctx) return;
+  if (!noiseBuf || noiseBuf.sampleRate !== ctx.sampleRate) {
+    noiseBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.6), ctx.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    let st = 22222; // nhiễu cố định, mỗi lần chơi nghe như nhau
+    for (let i = 0; i < d.length; i++) { st = (st * 16807) % 2147483647; d[i] = (st / 2147483647) * 2 - 1; }
+  }
+  const t0 = ctx.currentTime + delaySec;
+  const src = ctx.createBufferSource();
+  src.buffer = noiseBuf;
+  const filter = ctx.createBiquadFilter();
+  filter.type = type;
+  filter.Q.value = q;
+  filter.frequency.setValueAtTime(Math.max(40, from), t0);
+  filter.frequency.exponentialRampToValueAtTime(Math.max(40, to), t0 + durSec);
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, t0);
+  gain.gain.linearRampToValueAtTime(gainPeak, t0 + Math.min(0.02, durSec * 0.25));
+  gain.gain.exponentialRampToValueAtTime(0.0001, t0 + durSec);
+  src.connect(filter);
+  filter.connect(gain);
+  gain.connect(ctx.destination);
+  src.start(t0);
+  src.stop(t0 + durSec + 0.02);
+}
+
+/** Tiếng ra đòn của từng Anh Hùng (theo vũ khí đang cầm trong sprite). */
+export const HERO_STRIKE_SFX: Readonly<Record<string, StrikeSfxKind>> = {
+  gustave_blade: 'strike_rapier', celine_prism: 'strike_brush', bastian_aegis: 'strike_hammer', lyra_frostbow: 'strike_bow',
+  kestrel_dune: 'strike_twinblade', nereus_tide: 'strike_tide', corvus_night: 'strike_scythe', ignis_valkyrie: 'strike_spear',
+  marina_abyss: 'strike_whip', aurelia_eclipse: 'strike_greatsword', seraph_glacier: 'strike_icesword', lumina_chrono: 'strike_clock',
+  jung_afterglow: 'strike_katana',
+};
+
+function playStrike(kind: StrikeSfxKind): void {
+  switch (kind) {
+    case 'strike_rapier': // kiếm mảnh: rít gió ngắn + tiếng thép thanh
+      playNoise(0.11, 0.07, 5200, 1800);
+      playTone(1975.5, 0.12, 'triangle', 0.035, 0.015, 2637);
+      break;
+    case 'strike_pistol': // súng ma đạo: nổ gọn, dư âm gió
+      playNoise(0.16, 0.12, 900, 160, 0, 0.7, 'lowpass');
+      playTone(180, 0.14, 'square', 0.05, 0, 60);
+      playNoise(0.2, 0.04, 2600, 700, 0.05);
+      break;
+    case 'strike_brush': // cọ: tiếng quét ướt rồi một giọt sáng
+      playNoise(0.2, 0.06, 1100, 2600, 0, 0.8);
+      playTone(1046.5, 0.16, 'sine', 0.05, 0.06, 1318.5);
+      break;
+    case 'strike_hammer': // búa khiên: nện trầm, thép rung
+      playTone(92, 0.26, 'sine', 0.13, 0, 46);
+      playNoise(0.12, 0.09, 700, 180, 0, 0.6, 'lowpass');
+      playTone(415.3, 0.3, 'triangle', 0.04, 0.01, 392);
+      break;
+    case 'strike_bow': // cung: bật dây, mũi tên cắm băng
+      playTone(220, 0.09, 'sawtooth', 0.05, 0, 520);
+      playNoise(0.12, 0.05, 3000, 6500, 0.01);
+      playTone(2793.8, 0.16, 'sine', 0.04, 0.07, 2093);
+      break;
+    case 'strike_twinblade': // song đao: hai nhát liền nhau
+      playNoise(0.07, 0.07, 3600, 1400);
+      playNoise(0.08, 0.06, 4200, 1700, 0.06);
+      playTone(1568, 0.07, 'square', 0.02, 0.06);
+      break;
+    case 'strike_tide': // sóng: ào dâng rồi vỡ
+      playNoise(0.3, 0.08, 320, 1500, 0, 0.7);
+      playTone(659.3, 0.2, 'sine', 0.045, 0.04, 987.8);
+      break;
+    case 'strike_scythe': // lưỡi hái: vung dài, trầm và lạnh
+      playNoise(0.2, 0.08, 1500, 350, 0, 2);
+      playTone(146.8, 0.3, 'sawtooth', 0.035, 0.02, 98);
+      playTone(1174.7, 0.14, 'triangle', 0.025, 0.1, 880);
+      break;
+    case 'strike_spear': // thương lửa: phụt lửa
+      playNoise(0.22, 0.09, 500, 2400, 0, 0.8);
+      playTone(196, 0.16, 'sawtooth', 0.05, 0.02, 98);
+      break;
+    case 'strike_whip': // roi: vút lên rồi đét, kèm một nốt ngân
+      playNoise(0.1, 0.05, 900, 4200);
+      playNoise(0.05, 0.11, 5200, 2600, 0.085);
+      playTone(587.3, 0.26, 'sine', 0.045, 0.09);
+      break;
+    case 'strike_greatsword': // đại kiếm: nặng, dư âm chuông
+      playNoise(0.2, 0.1, 1200, 220, 0, 0.8);
+      playTone(110, 0.28, 'triangle', 0.1, 0.02, 65);
+      playTone(880, 0.35, 'sine', 0.035, 0.04);
+      break;
+    case 'strike_icesword': // băng: vỡ thành mảnh
+      playNoise(0.09, 0.08, 2400, 7000);
+      [2349, 2960, 1976, 3322].forEach((f, i) => playTone(f, 0.09, 'triangle', 0.028, 0.03 + i * 0.028));
+      break;
+    case 'strike_clock': // đồng hồ: tích, tắc, ngân
+      playTone(2093, 0.03, 'square', 0.04);
+      playTone(1396.9, 0.03, 'square', 0.04, 0.07);
+      playTone(1046.5, 0.3, 'sine', 0.05, 0.1);
+      break;
+    case 'strike_katana': // rút kiếm: tiếng xoẹt sáng, chốt bằng nhát đá
+      playNoise(0.09, 0.09, 7000, 2200);
+      playTone(2637, 0.14, 'triangle', 0.035, 0.005, 1760);
+      playTone(130, 0.1, 'sine', 0.07, 0.07, 70);
+      break;
+  }
+}
+
+const lastStrikeAt = new Map<string, number>();
+
+/** Tiếng ra đòn của `heroId`; gọi trùng trong 45 ms (cùng một nhịp) thì bỏ qua. */
+export function playHeroStrike(heroId: string, kind: StrikeSfxKind | undefined = HERO_STRIKE_SFX[heroId]): void {
+  if (!kind) return;
+  const now = performance.now();
+  if (now - (lastStrikeAt.get(heroId) ?? -999) < 45) return;
+  lastStrikeAt.set(heroId, now);
+  playExpeditionSfx(kind);
 }
 
 export function playExpeditionSfx(kind: ExpeditionSfxKind): void {
@@ -181,6 +333,53 @@ export function playExpeditionSfx(kind: ExpeditionSfxKind): void {
       playTone(659.25, 0.07, 'triangle', 0.05);
       playTone(987.77, 0.14, 'sine', 0.05, 0.04);
       break;
+    case 'cmd_tick':
+      playTone(740, 0.04, 'triangle', 0.045);
+      break;
+    case 'cmd_perfect':
+      playTone(1046.5, 0.07, 'triangle', 0.06);
+      playTone(1568, 0.16, 'sine', 0.06, 0.04);
+      break;
+    case 'cmd_good':
+      playTone(659.25, 0.07, 'triangle', 0.05);
+      break;
+    case 'cmd_miss':
+      playTone(233, 0.09, 'triangle', 0.045, 0, 175);
+      break;
+    case 'rt_warn': // nhắc rất nhỏ, không lấn tiếng đòn
+      playTone(620, 0.05, 'square', 0.018, 0, 780);
+      break;
+    case 'rt_warn_special':
+      playTone(220, 0.22, 'sawtooth', 0.05, 0, 440);
+      playTone(880, 0.16, 'square', 0.03, 0.12);
+      break;
+    case 'rt_jump':
+      playTone(300, 0.12, 'sine', 0.05, 0, 620);
+      break;
+    case 'rt_close': // gió rít sát tai rồi một nốt trong
+      playNoise(0.2, 0.07, 5200, 900);
+      playTone(1318, 0.26, 'triangle', 0.05, 0.03);
+      break;
+    case 'rt_hit':
+      playNoise(0.16, 0.12, 900, 160, 0, 0.8, 'lowpass');
+      playTone(120, 0.16, 'sawtooth', 0.08, 0, 56);
+      break;
+    case 'assault_start':
+      playTone(196, 0.5, 'sawtooth', 0.06, 0, 392);
+      playTone(587, 0.2, 'square', 0.04, 0.28);
+      playTone(784, 0.34, 'square', 0.05, 0.42);
+      break;
+    case 'assault_weak':
+      playNoise(0.09, 0.08, 2600, 700);
+      playTone(988, 0.1, 'square', 0.04, 0, 1480);
+      break;
+    case 'guard_block':
+      playTone(196, 0.12, 'triangle', 0.08, 0, 130);
+      playNoise(0.07, 0.07, 1800, 600);
+      playTone(830.6, 0.16, 'square', 0.025, 0.01, 740);
+      break;
+    default:
+      playStrike(kind);
   }
 }
 

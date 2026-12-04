@@ -1,14 +1,14 @@
 /**
- * 60 FPS Diagonal 2D Pixel Battle Canvas Renderer (`battleRenderer.ts`)
- * - Logical viewport: `780x360` (`imageSmoothingEnabled = false`)
- * - 8-frame living `ambient-anim.png` backdrop
- * - Heroes (192px BACK, 6 rows), Gatekeepers / monsters / animals (192px FRONT, 4 rows), Bosses (256px, 6 rows)
- * - Per-unit pose overrides (attack / hurt / parry / dodge / faint), status icons with stacks,
- *   Resonance pips, enemy intent target markers, charge-up aura.
- * - Strict z-layering: enemy telegraph warnings ALWAYS render above player VFX (`FR-013`).
+ * Lớp vẽ trận đấu (`battleRenderer.ts`)
+ *  - Tính tư thế từng đơn vị (dùng chung cho sân 3D và bản vẽ 2D dự phòng).
+ *  - Đổi sự kiện engine thành hình: chữ nổi, hiệu ứng có tên, cảnh dựng, tư thế trúng đòn.
+ *  - Vẽ lớp phủ lên canvas 2D: thanh trên đầu, trạng thái, dấu bị ngắm, chữ nổi. Hệ toạ độ luôn là 780×360,
+ *    độ phân giải thật theo màn hình nên chữ sắc nét.
+ *  - Báo đòn của địch luôn nằm TRÊN hiệu ứng của người chơi (`FR-013`): vòng ngắm trên đất + bảng tên đòn ở HUD.
  */
 
 import {
+  EXPEDITION_SKILLS_BY_ID,
   STATUS_DEFS,
   type BattleSessionState,
   type CombatantRuntime,
@@ -16,21 +16,26 @@ import {
   type TurnResolutionEvent,
 } from '../../../shared/src';
 import { getCachedImage, loadExpeditionImage } from './assetLoader';
+import { beginBattle, calmMotion, queueCinema, stepCinema } from './battle-director';
+import { fxFamily, fxIsBig, fxTextColor } from './battle-fx-keys';
+import { battleOptions } from './battle-options';
+import { drawPopup, type FloatingCombatPopup, type PopupKind } from './battle-popups';
+import { ENTER_DELAY_MS, SWAP_MS, enteringShown, leavingShown, newRoster, trackRoster, type RosterState } from './battle-roster';
+import { BATTLE_CANVAS_H, BATTLE_CANVAS_W, getCombatantScreenAnchor, isBossUnit, leftField, markSpawn, presenceOf, trackPresence, type Presence } from './battle-slots';
+import type { EnemyChoreo, FoeChoreoPose, FoeChoreoTime, FoeClone, PoseCell } from './battle-contracts';
+import { bossCinemaCell, bossCinemaMs, foeChoreo } from './battle-realtime-foe';
+import { bossCell, controlCell, foeCell, heroCell, oldCellFor, sheet2Of, type SheetKind } from './battle-realtime-pose';
+import { JUMP_HEIGHT, WPC, WZ, fieldToWorld } from './battle-realtime-space';
+import type { AssaultRunner, RealtimeDefense } from './battle-realtime';
 import { drawBattleStatusIcons } from './battle-status';
+import { warpMotionTime } from './battle-time';
+import * as heroChoreo from './hero-choreo';
+import { heroChoreoFrame } from './hero-choreo';
+import { drawHeroFx } from './hero-fx';
+import { playExpeditionSfx } from './sound';
 
-export const BATTLE_CANVAS_W = 780;
-export const BATTLE_CANVAS_H = 360;
-
-export interface FloatingCombatPopup {
-  id: number;
-  x: number;
-  y: number;
-  text: string;
-  color: string;
-  bornMs: number;
-  durationMs: number;
-  big?: boolean;
-}
+export { BATTLE_CANVAS_H, BATTLE_CANVAS_W, getCombatantScreenAnchor } from './battle-slots';
+export type { FloatingCombatPopup } from './battle-popups';
 
 export interface ActiveVisualPlayback {
   kind: 'player_skill' | 'player_item' | 'enemy_turn';
@@ -46,6 +51,28 @@ export interface ActiveVisualPlayback {
   durationMs: number;
 }
 
+/** Một cảnh dựng của máy quay. */
+export interface BattleCinema {
+  kind: 'intro' | 'phase' | 'break' | 'finish' | 'defeat';
+  uid: string;
+  startedMs: number;
+  durationMs: number;
+  titleVi?: string;
+  phase?: number;
+  skipped?: boolean;
+}
+
+/** Hiệu ứng xếp hàng cho sân 3D, vẽ khi tới giờ `at`. */
+export interface BattleFxCall {
+  at: number;
+  kind: 'key' | 'summon' | 'break' | 'phase' | 'hit' | 'status' | 'heal' | 'shield';
+  actorUid: string;
+  targetUid?: string;
+  key?: string;
+  color?: number;
+  crit?: boolean;
+}
+
 export interface BattleVisualState {
   popups: FloatingCombatPopup[];
   nextPopupId: number;
@@ -55,14 +82,34 @@ export interface BattleVisualState {
   shakeUntilMs: number;
   flashUntilMs: number;
   flashColor: string;
-  motion?: { actorUid: string; targetUids: string[]; startMs: number; beats: readonly number[]; melee: boolean; cast?: boolean; anim?: string; skillId?: string };
-  response?: { targetUids: string[]; row: 3 | 4; at: number; landed: boolean };
+  motion?: { actorUid: string; targetUids: string[]; startMs: number; beats: readonly number[]; melee: boolean; cast?: boolean; anim?: string; skillId?: string; ult?: boolean; /** đòn của địch (né thời gian thực đặt; thiếu thì lấy từ enemyIntent) */ moveId?: string; /** đòn không gây sát thương: chỉ diễn, không có va chạm */ support?: boolean; /** mốc bắt đầu lúc mới ra đòn; `startMs` bị dời khi chậm hình, mốc này thì không */ baseMs?: number };
+  response?: { targetUids: string[]; row: 3 | 4; at: number; landed: boolean; perfect?: boolean; counter?: boolean };
+  /** né đòn thời gian thực đang chạy (battle-realtime.ts) */
+  realtime?: RealtimeDefense;
+  /** Loạn Đả đang chạy */
+  assault?: AssaultRunner;
+  /** vừa hết né / Loạn Đả: Anh Hùng chạy về chỗ cũ */
+  comeback?: { uid: string; x: number; y: number; at: number };
   /** sân khấu 3D (three.js) khi bật; lớp phủ 2D khi đó được chiếu theo camera 3D */
   view3d?: Battle3DView;
-  /** HUD báo cho camera biết ai đang được chọn ra đòn và đang nhắm ai */
   /** kỹ năng anh hùng vừa tung (để sân khấu 3D chọn hiệu ứng hỗ trợ) */
   castSkillId?: string;
+  /** HUD báo cho camera biết ai đang được chọn ra đòn và đang nhắm ai */
   cameraFocus?: { actorUid?: string; targetUid?: string; menu: boolean; mode?: 'command' | 'skills' | 'items' | 'aim' };
+  /** địch đang được rê chuột tới */
+  hoverUid?: string;
+  cinema?: BattleCinema;
+  cinemaQueue?: BattleCinema[];
+  began?: boolean;
+  skippedAt?: number;
+  fxQueue?: BattleFxCall[];
+  /** hào quang giữ lâu: unitUid → màu */
+  auras?: Record<string, number>;
+  hurtPulseAt?: number;
+  arenaShade?: number;
+  arenaStorm?: number;
+  gpuInfo?: { calls: number; triangles: number };
+  roster?: RosterState;
 }
 
 /** Tư thế vẽ của một đơn vị trong khung hiện tại (dùng chung cho 2D và 3D). */
@@ -81,12 +128,28 @@ export interface UnitPose {
   lift: number;
   alpha: number;
   moving: boolean;
+  /** 0..1: thân trong mờ (phân thân) */
+  faint?: number;
+  /** 0..1: đã hiện ra bao nhiêu (đổi người dự bị) */
+  shown: number;
+  /** không tải được ảnh: vẽ dáng thay thế */
+  missing: boolean;
+  /** lật ngang (chạy sang trái) */
+  flip?: boolean;
+  /** đang do người chơi điều khiển trên sân né đòn / Loạn Đả */
+  control?: 'defense' | 'assault';
+  /** vũ đạo địch trong khung này (agent 3) */
+  foePose?: FoeChoreoPose;
+  clones?: readonly FoeClone[];
+  choreo?: EnemyChoreo;
 }
 
 export interface Battle3DView {
   frame(now: number, session: BattleSessionState, vis: BattleVisualState, poses: readonly UnitPose[]): void;
-  /** vị trí bàn chân của đơn vị chiếu về tọa độ canvas 780×360 kèm hệ số tỉ lệ */
+  /** vị trí bàn chân của đơn vị chiếu về tọa độ canvas 780×360 kèm hệ số tỉ lệ. Đối tượng trả về được dùng lại. */
   project(uid: string): { x: number; y: number; s: number } | null;
+  /** khoảng cách từ chân lên đầu theo tọa độ canvas */
+  headOffset(uid: string): number;
 }
 
 export function createBattleVisualState(): BattleVisualState {
@@ -102,220 +165,90 @@ export function createBattleVisualState(): BattleVisualState {
   };
 }
 
-function isBossUnit(session: BattleSessionState, u: CombatantRuntime): boolean {
-  return Boolean(u.isBoss) || (session.encounterKind === 'boss' && u.side === 'enemy');
-}
-
-export function getCombatantScreenAnchor(session: BattleSessionState, unit: CombatantRuntime): { x: number; y: number } {
-  if (unit.side === 'party') {
-    const party = session.combatants.filter((c) => c.side === 'party');
-    const idx = Math.max(0, party.findIndex((p) => p.unitUid === unit.unitUid));
-    const coords: readonly [number, number][] = [
-      [211, 226],
-      [270, 265],
-      [183, 296],
-      [325, 303],
-    ];
-    const [x, y] = coords[idx % coords.length];
-    return { x, y };
-  }
-  const enemies = session.combatants.filter((c) => c.side === 'enemy');
-  const idx = Math.max(0, enemies.findIndex((e) => e.unitUid === unit.unitUid));
-  if (session.encounterKind === 'boss') return { x: 546, y: 196 };
-  const coords: readonly [number, number][] = [
-    [514, 176],
-    [585, 211],
-    [474, 235],
-  ];
-  const [x, y] = coords[idx % coords.length];
-  return { x, y };
-}
-
-/** Quái "to" (gác cổng, trùm) dùng thanh máu lớn giữa trên; quái thường dùng thanh trên đầu. */
+/** Quái "to" (gác cổng, trùm) dùng thanh máu lớn giữa trên; quái thường và lính gọi ra dùng thanh trên đầu. */
 export function isBigEnemy(session: BattleSessionState, u: CombatantRuntime): boolean {
-  return u.side === 'enemy' && (isBossUnit(session, u) || !u.isMinion);
+  void session;
+  return u.side === 'enemy' && (isBossUnit(u) || (!u.isMinion && !u.isSummon));
 }
+
+/** Địch chọn được lúc này. */
+export function isTargetable(u: CombatantRuntime): boolean {
+  return u.side === 'enemy' && u.alive && !u.untargetable;
+}
+
+// ---------------------------------------------------------------- thanh trên đầu
+
+const ELEMENT_INK: Record<string, string> = { Verdant: '#8fe0a2', Frost: '#a9dcff', Solar: '#ffd77a', Tide: '#7fd6e6', Pyre: '#ff9b6a', Astral: '#d4a8ff' };
+const LABEL_FONT = 'system-ui, "Segoe UI", sans-serif';
+
+interface HeadTrail { shown: number; at: number }
+const headTrail = new Map<string, HeadTrail>();
 
 function drawHeadBar(ctx: CanvasRenderingContext2D, u: CombatantRuntime, x: number, y: number, targeted: boolean, now: number): void {
-  const w = 58;
-  const left = Math.round(x - w / 2);
-  const top = Math.round(y);
+  const w = 52;
+  const left = x - w / 2;
+  const top = y;
   if (targeted) {
-    ctx.font = 'bold 10px sans-serif';
+    ctx.font = `700 8.5px ${LABEL_FONT}`;
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#09090b';
-    ctx.fillText(u.nameVi, x + 1, top - 5);
-    ctx.fillStyle = '#f2d896';
-    ctx.fillText(u.nameVi, x, top - 6);
-    const bob = Math.round(Math.sin(now / 160) * 2);
-    ctx.fillStyle = '#f2d896';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = 'rgba(6, 6, 9, .9)';
+    ctx.strokeText(u.nameVi, x, top - 4);
+    ctx.fillStyle = '#f7e3ac';
+    ctx.fillText(u.nameVi, x, top - 4);
+    const bob = Math.sin(now / 170) * 1.6;
+    ctx.fillStyle = '#f7c95a';
+    ctx.strokeStyle = '#120a04';
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.moveTo(x - 5, top - 22 + bob);
-    ctx.lineTo(x + 5, top - 22 + bob);
-    ctx.lineTo(x, top - 16 + bob);
+    ctx.moveTo(x - 5, top - 20 + bob);
+    ctx.lineTo(x + 5, top - 20 + bob);
+    ctx.lineTo(x, top - 14 + bob);
     ctx.closePath();
+    ctx.stroke();
     ctx.fill();
   }
-  ctx.fillStyle = 'rgba(7, 7, 10, 0.85)';
+  const ratio = Math.max(0, u.hp / u.maxHp);
+  let tr = headTrail.get(u.unitUid);
+  if (!tr) {
+    if (headTrail.size > 60) headTrail.clear();
+    headTrail.set(u.unitUid, (tr = { shown: ratio, at: now }));
+  }
+  if (tr.shown < ratio) tr.shown = ratio;
+  else tr.shown += (ratio - tr.shown) * Math.min(1, (now - tr.at) / 420);
+  tr.at = now;
+  ctx.fillStyle = 'rgba(6, 6, 9, .88)';
   ctx.fillRect(left - 1, top - 1, w + 2, 8);
   ctx.fillStyle = '#3a1512';
   ctx.fillRect(left, top, w, 4);
-  ctx.fillStyle = targeted ? '#ec6b55' : '#c2382f';
-  ctx.fillRect(left, top, Math.round(w * Math.max(0, u.hp / u.maxHp)), 4);
-  ctx.fillStyle = '#a87a2a';
-  ctx.fillRect(left, top + 5, Math.round(w * Math.max(0, Math.min(1, u.breakGauge / Math.max(1, u.maxBreak)))), 1);
+  ctx.fillStyle = '#ffe2b0';
+  ctx.fillRect(left, top, w * tr.shown, 4);
+  ctx.fillStyle = targeted ? '#f0614d' : '#c83a30';
+  ctx.fillRect(left, top, w * ratio, 4);
+  ctx.fillStyle = 'rgba(255, 255, 255, .28)';
+  ctx.fillRect(left, top, w * ratio, 1);
+  const brk = Math.max(0, Math.min(1, u.breakGauge / Math.max(1, u.maxBreak)));
+  ctx.fillStyle = u.staggerTurns > 0 ? '#ffe08a' : brk > 0.8 ? '#ffbe4d' : '#b98a34';
+  ctx.fillRect(left, top + 5, w * (u.staggerTurns > 0 ? 1 : brk), 1.6);
+  if (u.weakness) {
+    // hạt hệ khắc ở đầu thanh
+    ctx.fillStyle = '#0a090c';
+    ctx.fillRect(left - 9, top - 1, 7, 8);
+    ctx.fillStyle = ELEMENT_INK[u.weakness] ?? '#fff';
+    ctx.beginPath();
+    ctx.moveTo(left - 5.5, top - 0.2);
+    ctx.lineTo(left - 2.8, top + 3);
+    ctx.lineTo(left - 5.5, top + 6.2);
+    ctx.lineTo(left - 8.2, top + 3);
+    ctx.closePath();
+    ctx.fill();
+  }
   if (targeted) {
     ctx.strokeStyle = '#f2d896';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(left - 1.5, top - 1.5, w + 3, 9);
+    ctx.lineWidth = 0.8;
+    ctx.strokeRect(left - 1.4, top - 1.4, w + 2.8, 8.8);
   }
-}
-
-const FX_TINT: Record<string, string> = {
-  verdant: '#7dffa8', frost: '#9fdcff', solar: '#ffe07a', tide: '#6fe7ff', pyre: '#ff8a4c', astral: '#d59bff',
-};
-
-/** Số giả ngẫu nhiên ổn định theo hạt giống (để tia sét không nhảy loạn mỗi khung). */
-function hash(n: number): number {
-  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
-  return x - Math.floor(x);
-}
-
-function bolt(ctx: CanvasRenderingContext2D, x1: number, y1: number, x2: number, y2: number, seed: number, spread: number, depth: number): void {
-  const segs = 9;
-  ctx.beginPath();
-  ctx.moveTo(x1, y1);
-  for (let i = 1; i < segs; i++) {
-    const t = i / segs;
-    const off = (hash(seed + i) - 0.5) * spread * Math.sin(t * Math.PI);
-    const x = x1 + (x2 - x1) * t + off;
-    const y = y1 + (y2 - y1) * t;
-    ctx.lineTo(x, y);
-    if (depth > 0 && hash(seed + i * 7) > 0.72) {
-      ctx.stroke();
-      bolt(ctx, x, y, x + (hash(seed + i * 3) - 0.5) * 70, y + 26 + hash(seed + i) * 30, seed + i * 31, spread * 0.5, depth - 1);
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-    }
-  }
-  ctx.lineTo(x2, y2);
-  ctx.stroke();
-}
-
-function spikes(ctx: CanvasRenderingContext2D, x: number, y: number, count: number, inner: number, outer: number, seed: number): void {
-  ctx.beginPath();
-  for (let i = 0; i < count; i++) {
-    const a = (i / count) * Math.PI * 2 + hash(seed + i) * 0.3;
-    const len = outer * (0.55 + hash(seed + i * 5) * 0.45);
-    const w = 0.09;
-    ctx.moveTo(x + Math.cos(a - w) * inner, y + Math.sin(a - w) * inner);
-    ctx.lineTo(x + Math.cos(a) * len, y + Math.sin(a) * len);
-    ctx.lineTo(x + Math.cos(a + w) * inner, y + Math.sin(a + w) * inner);
-  }
-  ctx.fill();
-}
-
-function sparkle(ctx: CanvasRenderingContext2D, x: number, y: number, r: number): void {
-  ctx.beginPath();
-  ctx.moveTo(x, y - r);
-  ctx.lineTo(x + r * 0.12, y - r * 0.12);
-  ctx.lineTo(x + r, y);
-  ctx.lineTo(x + r * 0.12, y + r * 0.12);
-  ctx.lineTo(x, y + r);
-  ctx.lineTo(x - r * 0.12, y + r * 0.12);
-  ctx.lineTo(x - r, y);
-  ctx.lineTo(x - r * 0.12, y - r * 0.12);
-  ctx.closePath();
-  ctx.fill();
-}
-
-/** Hiệu ứng kỹ năng nét trắng kiểu truyện tranh, viền màu nguyên tố. */
-function drawSkillFx(ctx: CanvasRenderingContext2D, style: string, tint: string, x: number, y: number, p: number, now: number, seed: number): void {
-  if (p < 0.18 || p > 0.98) return;
-  const k = (p - 0.18) / 0.8; // 0..1
-  const fade = k < 0.75 ? 1 : 1 - (k - 0.75) / 0.25;
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  const glow = (fn: () => void, width: number) => {
-    ctx.globalAlpha = 0.55 * fade;
-    ctx.strokeStyle = tint;
-    ctx.fillStyle = tint;
-    ctx.lineWidth = width * 2.6;
-    fn();
-    ctx.globalAlpha = fade;
-    ctx.strokeStyle = '#ffffff';
-    ctx.fillStyle = '#ffffff';
-    ctx.lineWidth = width;
-    fn();
-  };
-  const flick = Math.floor(now / 55);
-  if (style === 'ray') {
-    // sét giáng từ trời xuống mục tiêu, nhiều nhánh
-    glow(() => bolt(ctx, x + (hash(seed) - 0.5) * 60, -10, x, y + 20, seed + flick * 13, 46, 2), 2.2);
-    glow(() => spikes(ctx, x, y + 24, 14, 5, 34 + k * 26, seed + 5), 1);
-  } else if (style === 'meteor') {
-    // nổ gai tỏa tia + vòng xung chấn
-    glow(() => spikes(ctx, x, y + 10, 22, 8, 30 + k * 70, seed), 1);
-    glow(() => { ctx.beginPath(); ctx.ellipse(x, y + 46, 20 + k * 90, 6 + k * 22, 0, 0, Math.PI * 2); ctx.stroke(); }, 2);
-    glow(() => sparkle(ctx, x, y, 14 + (1 - k) * 22), 1);
-  } else if (style === 'wave') {
-    // các vòng sóng loang ra + xoáy
-    for (let i = 0; i < 3; i++) {
-      const r = ((k * 1.4 + i * 0.28) % 1) * 92 + 10;
-      glow(() => { ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke(); }, 1.6);
-    }
-    glow(() => {
-      ctx.beginPath();
-      for (let a = 0; a < Math.PI * 5; a += 0.2) {
-        const r = 4 + a * 4.2;
-        const ang = a + now / 160;
-        const px = x + Math.cos(ang) * r;
-        const py = y + Math.sin(ang) * r * 0.8;
-        if (a === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-      }
-      ctx.stroke();
-    }, 1.4);
-  } else if (style === 'sigil') {
-    // vòng phù chú xoay dưới chân + cột sáng
-    const rot = now / 520;
-    const cy = y + 58;
-    glow(() => {
-      ctx.beginPath();
-      ctx.ellipse(x, cy, 62, 18, 0, 0, Math.PI * 2);
-      ctx.ellipse(x, cy, 48, 14, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.beginPath();
-      for (let i = 0; i < 6; i++) {
-        const a = rot + (i / 6) * Math.PI * 2;
-        const b = rot + ((i + 2) / 6) * Math.PI * 2;
-        ctx.moveTo(x + Math.cos(a) * 48, cy + Math.sin(a) * 14);
-        ctx.lineTo(x + Math.cos(b) * 48, cy + Math.sin(b) * 14);
-      }
-      ctx.stroke();
-    }, 1.2);
-    glow(() => { ctx.fillRect(x - 3 - k * 6, -10, 6 + k * 12, cy + 10); }, 1);
-    glow(() => sparkle(ctx, x, y - 10, 10 + k * 26), 1);
-  } else {
-    // chém chéo hình chữ X + tia sáng chữ thập
-    const len = 34 + k * 40;
-    glow(() => {
-      ctx.beginPath();
-      ctx.moveTo(x - len, y - len * 0.7);
-      ctx.lineTo(x + len, y + len * 0.7);
-      ctx.stroke();
-      if (k > 0.2) {
-        ctx.beginPath();
-        ctx.moveTo(x + len, y - len * 0.7);
-        ctx.lineTo(x - len, y + len * 0.7);
-        ctx.stroke();
-      }
-    }, 2.4 * (1 - k * 0.6));
-    glow(() => spikes(ctx, x, y, 12, 4, 20 + k * 34, seed + 9), 1);
-    glow(() => sparkle(ctx, x, y, 8 + (1 - k) * 26), 1);
-  }
-  ctx.restore();
 }
 
 function nearestBeatOffset(motion: NonNullable<BattleVisualState['motion']>, now: number): number {
@@ -325,28 +258,6 @@ function nearestBeatOffset(motion: NonNullable<BattleVisualState['motion']>, now
     if (Math.abs(off) < Math.abs(best)) best = off;
   }
   return best;
-}
-
-function drawGlint(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, alpha: number): void {
-  ctx.save();
-  ctx.globalAlpha = alpha;
-  ctx.fillStyle = '#fffbe8';
-  ctx.beginPath();
-  ctx.moveTo(x, y - r);
-  ctx.lineTo(x + r * 0.2, y - r * 0.2);
-  ctx.lineTo(x + r, y);
-  ctx.lineTo(x + r * 0.2, y + r * 0.2);
-  ctx.lineTo(x, y + r);
-  ctx.lineTo(x - r * 0.2, y + r * 0.2);
-  ctx.lineTo(x - r, y);
-  ctx.lineTo(x - r * 0.2, y - r * 0.2);
-  ctx.closePath();
-  ctx.fill();
-  ctx.globalAlpha = alpha * 0.35;
-  ctx.beginPath();
-  ctx.arc(x, y, r * 0.9, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
 }
 
 function drawSlash(ctx: CanvasRenderingContext2D, x: number, y: number, t: number, melee: boolean): void {
@@ -364,112 +275,332 @@ function drawSlash(ctx: CanvasRenderingContext2D, x: number, y: number, t: numbe
   ctx.restore();
 }
 
-/** Khiên hộ thể: một chiếc khiên kim loại lơ lửng cạnh nhân vật, phía trước có màn chắn ánh sáng. */
+/** Khiên hộ thể: khiên nhỏ lơ lửng cạnh nhân vật, kèm lượng còn lại. */
 function drawShield(ctx: CanvasRenderingContext2D, x: number, y: number, value: number, now: number): void {
-  const bob = Math.sin(now / 420) * 2;
-  const shimmer = 0.5 + 0.5 * Math.sin(now / 260);
-  // màn chắn hướng về phía địch
-  ctx.save();
-  ctx.globalAlpha = 0.22 + shimmer * 0.12;
-  ctx.strokeStyle = '#9fd3ff';
-  ctx.lineWidth = 3;
-  ctx.beginPath();
-  ctx.arc(x - 4, y - 62, 62, -0.95, 0.95);
-  ctx.stroke();
-  ctx.globalAlpha = 0.1 + shimmer * 0.06;
-  ctx.fillStyle = '#9fd3ff';
-  ctx.beginPath();
-  ctx.arc(x - 4, y - 62, 62, -0.95, 0.95);
-  ctx.arc(x - 4, y - 62, 50, 0.95, -0.95, true);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-  // khiên
-  const sx = x + 46;
-  const sy = y - 66 + bob;
-  const w = 13;
-  const h = 18;
-  ctx.save();
+  const sx = x + 36;
+  const sy = y - 52 + Math.sin(now / 420) * 1.6;
+  const w = 8.5;
+  const h = 11;
   ctx.beginPath();
   ctx.moveTo(sx - w, sy - h);
   ctx.lineTo(sx + w, sy - h);
-  ctx.lineTo(sx + w, sy - 2);
+  ctx.lineTo(sx + w, sy - 1);
   ctx.quadraticCurveTo(sx + w, sy + h * 0.7, sx, sy + h);
-  ctx.quadraticCurveTo(sx - w, sy + h * 0.7, sx - w, sy - 2);
+  ctx.quadraticCurveTo(sx - w, sy + h * 0.7, sx - w, sy - 1);
   ctx.closePath();
-  const g = ctx.createLinearGradient(sx - w, sy - h, sx + w, sy + h);
-  g.addColorStop(0, '#d9ecfb');
-  g.addColorStop(0.45, '#5f94c3');
-  g.addColorStop(1, '#1d3d5f');
-  ctx.fillStyle = g;
+  ctx.fillStyle = '#35608c';
   ctx.fill();
-  ctx.lineWidth = 2;
+  ctx.lineWidth = 2.6;
+  ctx.strokeStyle = '#100e18';
+  ctx.stroke();
+  ctx.lineWidth = 1.3;
   ctx.strokeStyle = '#e9c77b';
   ctx.stroke();
-  ctx.lineWidth = 1;
-  ctx.strokeStyle = '#1b1726';
-  ctx.stroke();
-  // gờ giữa + ánh kim chạy qua
-  ctx.strokeStyle = 'rgba(255,255,255,0.55)';
-  ctx.beginPath();
-  ctx.moveTo(sx, sy - h + 3);
-  ctx.lineTo(sx, sy + h - 4);
-  ctx.stroke();
-  const sweep = ((now / 900) % 1) * (h * 2 + 10) - h - 5;
-  ctx.globalAlpha = 0.45;
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(sx - w + 2, sy + sweep, w * 2 - 4, 2);
-  ctx.globalAlpha = 1;
-  ctx.font = 'bold 10px sans-serif';
+  ctx.fillStyle = 'rgba(217, 236, 251, .45)';
+  ctx.fillRect(sx - w + 2, sy - h + 2, 3, h * 1.1);
+  ctx.font = `800 8px ${LABEL_FONT}`;
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#09090b';
-  ctx.fillText(String(value), sx + 1, sy + h + 13);
-  ctx.fillStyle = '#cfe9ff';
-  ctx.fillText(String(value), sx, sy + h + 12);
-  ctx.restore();
+  ctx.lineWidth = 2.4;
+  ctx.strokeStyle = '#0b1626';
+  ctx.strokeText(String(value), sx, sy + 2.6);
+  ctx.fillStyle = '#eaf6ff';
+  ctx.fillText(String(value), sx, sy + 2.6);
 }
 
-function nearestPose(poses: readonly UnitPose[], x: number, y: number): UnitPose | undefined {
-  let best: UnitPose | undefined;
-  let bestD = Infinity;
-  for (const p of poses) {
-    const d = Math.hypot(p.home.x - x, (p.home.y - y) * 0.6);
-    if (d < bestD) { best = p; bestD = d; }
+// ---------------------------------------------------------------- tư thế
+
+const ROW = {
+  enemy4: { idle: 0, attack: 1, hurt: 2, dead: 3 },
+  boss: { idle: 0, attack: 1, cast: 2, phase: 3, hurt: 4, dead: 5 },
+};
+
+/** Sheet Trùm: ô 256, 6 hàng. Còn lại: ô 192, 4 hàng. */
+function bossSheet(u: CombatantRuntime): boolean {
+  return Boolean(u.spriteRef?.startsWith('units/bosses/'));
+}
+
+function rowsOf(u: CombatantRuntime) {
+  return bossSheet(u) ? ROW.boss : ROW.enemy4;
+}
+
+const NO_MOVE = { x: 0, y: 0, lift: 0, frame: 0 };
+const motionOut = { x: 0, y: 0, lift: 0, frame: 0 };
+
+function motionPose(session: BattleSessionState, vis: BattleVisualState, unit: CombatantRuntime, now: number): typeof NO_MOVE | undefined {
+  const motion = vis.motion;
+  if (!motion || motion.actorUid !== unit.unitUid) return undefined;
+  const first = motion.startMs + motion.beats[0];
+  const last = motion.startMs + motion.beats[motion.beats.length - 1];
+  if (now > last + 460) return undefined;
+  const target = session.combatants.find((candidate) => motion.targetUids.includes(candidate.unitUid));
+  const home = getCombatantScreenAnchor(session, unit);
+  const other = target ? getCombatantScreenAnchor(session, target) : home;
+  // né thời gian thực: địch đánh tới chỗ người chơi đang đứng
+  const rt = vis.realtime && target && vis.realtime.foe.unitUid === unit.unitUid ? vis.realtime : undefined;
+  const dx = other.x - home.x + (rt?.aimX ?? 0);
+  const dy = other.y - home.y + (rt?.aimY ?? 0);
+  const stop = isBossUnit(unit) || (target && isBossUnit(target)) ? 124 : 88;
+  const reach = Math.max(0, 1 - stop / Math.max(1, Math.hypot(dx, dy)));
+  const ratio = motion.melee ? reach : 0;
+  const clamp = (n: number) => Math.max(0, Math.min(1, n));
+  const approach = clamp((now - first + 510) / 450);
+  const retreat = clamp((now - last - 80) / 380);
+  const progress = approach * approach * (3 - 2 * approach) * (1 - retreat);
+  let offset = Infinity;
+  for (const beat of motion.beats) {
+    const d = now - (motion.startMs + beat);
+    if (Math.abs(d) < Math.abs(offset)) offset = d;
   }
-  return best;
+  motionOut.frame = offset < -260 ? 0 : offset < -130 ? 1 : offset < -54 ? 2 : offset < 65 ? 3 : offset < 150 ? 4 : 5;
+  // vũ đạo địch tự quyết đi tới đâu: thay hẳn cú lao chung
+  const toward = foePoseNow?.toward;
+  if (toward !== undefined) {
+    const go = toward <= 1 ? reach * toward : reach + (toward - 1) * (1 - reach);
+    motionOut.lift = 0;
+    motionOut.x = dx * go;
+    motionOut.y = dy * go;
+    return motionOut;
+  }
+  motionOut.lift = ratio > 0 ? Math.sin(approach * Math.PI) * 16 : 0;
+  motionOut.x = dx * ratio * progress;
+  motionOut.y = dy * ratio * progress - motionOut.lift;
+  return motionOut;
+}
+
+// ---- vũ đạo địch
+let foePoseNow: FoeChoreoPose | undefined;
+const foeBeats: number[] = [];
+const foeTime: FoeChoreoTime = { now: 0, rel: 0, beatT: foeBeats, dir: -1, phase: 1, enraged: false };
+
+/** Vũ đạo của đòn địch đang ra (nếu có), kèm giờ vũ đạo. Đối tượng trả về được dùng lại. */
+export function enemyChoreoNow(session: BattleSessionState, vis: BattleVisualState, enemy: CombatantRuntime, now: number): { choreo: EnemyChoreo; time: FoeChoreoTime } | undefined {
+  const m = vis.motion;
+  if (!m || m.actorUid !== enemy.unitUid || enemy.side !== 'enemy' || !enemy.alive) return undefined;
+  const last = m.startMs + m.beats[m.beats.length - 1];
+  if (now > last + 520) return undefined;
+  const intent = session.enemyIntent;
+  const moveId = m.moveId ?? (intent?.actorUid === enemy.unitUid ? intent.move.moveId : undefined);
+  const choreo = foeChoreo(moveId, m.anim, isBossUnit(enemy));
+  if (!choreo) return undefined;
+  // chậm hình dời `startMs`; vũ đạo nhận mốc nhịp cố định, phần dời trừ vào giờ hiện tại, để không phát lại hiệu ứng từ đầu
+  const base = (m.baseMs ??= m.startMs);
+  const t = (vis.realtime ? now : warpMotionTime(vis, now, battleOptions.hitStop && !calmMotion())) - (m.startMs - base);
+  foeBeats.length = m.beats.length;
+  for (let i = 0; i < m.beats.length; i++) foeBeats[i] = base + m.beats[i];
+  foeTime.now = t;
+  foeTime.rel = t - foeBeats[0];
+  const target = session.combatants.find((c) => m.targetUids.includes(c.unitUid));
+  foeTime.dir = target ? Math.sign(getCombatantScreenAnchor(session, target).x - getCombatantScreenAnchor(session, enemy).x) || -1 : -1;
+  foeTime.phase = enemy.phaseIndex ?? 1;
+  foeTime.enraged = (enemy.phaseIndex ?? 1) >= 3;
+  choreoNow.choreo = choreo;
+  return choreoNow;
+}
+const choreoNow: { choreo: EnemyChoreo; time: FoeChoreoTime } = { choreo: {}, time: foeTime };
+
+const poseStore = new WeakMap<BattleVisualState, { byUid: Map<string, UnitPose>; list: UnitPose[] }>();
+
+function poseFor(vis: BattleVisualState, unit: CombatantRuntime): UnitPose {
+  let store = poseStore.get(vis);
+  if (!store) poseStore.set(vis, (store = { byUid: new Map(), list: [] }));
+  let p = store.byUid.get(unit.unitUid);
+  if (!p) {
+    p = { unit, cell: 192, rows: 4, row: 0, frame: 0, drawW: 150, footFrac: 0.2, home: { x: 0, y: 0 }, lunge: { x: 0, y: 0 }, lift: 0, alpha: 1, moving: false, shown: 1, missing: false };
+    store.byUid.set(unit.unitUid, p);
+  }
+  p.unit = unit;
+  return p;
+}
+
+const fadePresence: Presence = { spawn: 1, gone: 0 };
+
+/** Đặt ô vẽ; thiếu sheet nhiều tư thế thì đổi về sheet cũ. Trả về true nếu dùng được sheet mới. */
+function applyCell(p: UnitPose, base: string | undefined, c: PoseCell, kind: SheetKind): boolean {
+  if (c.sheet === 'battle2') {
+    const path = sheet2Of(base);
+    const img = path ? getCachedImage(path) : undefined;
+    const rows = img ? Math.round(img.height / (img.width / 6)) : 0;
+    if (path && rows > c.row) {
+      p.sheetPath = path;
+      p.rows = rows;
+      p.row = c.row;
+      p.frame = c.frame;
+      p.missing = false;
+      return true;
+    }
+  }
+  const old = oldCellFor(c, kind);
+  p.sheetPath = base;
+  p.rows = kind === 'foe' ? 4 : 6;
+  p.row = Math.min(p.rows - 1, Math.max(0, old.row));
+  p.frame = Math.min(5, Math.max(0, old.frame));
+  return false;
+}
+
+function hasSheet2(base: string | undefined): boolean {
+  const path = sheet2Of(base);
+  return Boolean(path && getCachedImage(path));
+}
+
+/** Trùm vừa hết choáng: diễn đứng dậy. */
+const staggerSeen = new Map<string, { was: boolean; upAt: number }>();
+function staggerTrack(enemy: CombatantRuntime, now: number): { was: boolean; upAt: number } {
+  let t = staggerSeen.get(enemy.unitUid);
+  if (!t) {
+    if (staggerSeen.size > 60) staggerSeen.clear();
+    staggerSeen.set(enemy.unitUid, (t = { was: false, upAt: -1e9 }));
+  }
+  const is = enemy.staggerTurns > 0 && enemy.alive;
+  if (t.was && !is && enemy.alive) t.upAt = now;
+  t.was = is;
+  return t;
 }
 
 function enemyPose(session: BattleSessionState, vis: BattleVisualState, enemy: CombatantRuntime, nowMs: number, index: number, idleFrame6: number): UnitPose {
+  const p = poseFor(vis, enemy);
   const home = getCombatantScreenAnchor(session, enemy);
+  p.home.x = home.x; p.home.y = home.y;
+  p.flip = false;
+  p.control = undefined;
+  const act = enemyChoreoNow(session, vis, enemy, nowMs);
+  p.choreo = act?.choreo;
+  p.foePose = act && !calmMotion() ? act.choreo.pose?.(act.time) : undefined;
+  p.clones = act && !calmMotion() ? act.choreo.clones?.(act.time) : undefined;
+  foePoseNow = p.foePose;
   const motion = enemy.alive ? motionPose(session, vis, enemy, nowMs) : undefined;
-  const boss = isBossUnit(session, enemy);
-  const rows = boss ? ROW.boss : ROW.enemy4;
+  foePoseNow = undefined;
+  const boss = isBossUnit(enemy);
+  const sheet = bossSheet(enemy);
+  const rows = rowsOf(enemy);
   let row: number = rows.idle;
   let frame = (idleFrame6 + index * 2) % 6;
   const ov = vis.playback?.enemyPoseOverrides[enemy.unitUid];
-  if (!enemy.alive) {
+  const cin = vis.cinema;
+  const phasing = cin?.kind === 'phase' && cin.uid === enemy.unitUid && sheet && enemy.alive;
+  if (leftField(enemy)) {
+    row = rows.idle;
+  } else if (!enemy.alive) {
     row = rows.dead;
-    frame = ov ? Math.min(5, Math.floor((nowMs - ov.startedMs) / 110)) : 5;
+    const d = presenceOf(session, enemy, nowMs, fadePresence).deathAt ?? -1e9;
+    frame = Math.max(0, Math.min(5, Math.floor((nowMs - d) / 110)));
+  } else if (phasing && cin) {
+    row = ROW.boss.phase;
+    frame = Math.min(5, Math.max(0, Math.floor((nowMs - cin.startedMs) / 190)));
+  } else if (motion) {
+    // đòn phóng / thi triển của Trùm dùng hàng riêng
+    row = sheet && vis.motion && !vis.motion.melee ? ROW.boss.cast : rows.attack;
+    frame = motion.frame;
   } else if (enemy.staggerTurns > 0 || (enemy.statuses ?? []).some((s) => s.id === 'stun')) {
     row = rows.hurt;
     frame = Math.floor(nowMs / 160) % 6;
-  } else if (motion) {
-    row = rows.attack;
-    frame = motion.frame;
-  } else if (ov) {
+  } else if (ov && nowMs >= ov.startedMs && nowMs - ov.startedMs < 750) {
     row = ov.row;
     frame = Math.min(5, Math.max(0, Math.floor((nowMs - ov.startedMs) / 125)));
   }
-  const drawW = boss ? 236 : enemy.isMinion ? 136 : 168;
-  return {
-    unit: enemy, sheetPath: enemy.spriteRef, cell: boss ? 256 : 192, rows: boss ? 6 : 4, row, frame, drawW, footFrac: 34 / drawW,
-    home, lunge: { x: motion?.x ?? 0, y: motion?.y ?? 0 }, lift: motion?.lift ?? 0,
-    alpha: enemy.alive ? 1 : 0.75, moving: Boolean(motion && (motion.x || motion.y)),
-  };
+  p.drawW = boss ? 272 : sheet ? 200 : enemy.isMinion || enemy.isSummon ? 138 : 176;
+  if (boss && enemy.templateId === 'leviathan_sovereign') p.drawW = 292;
+  // ô vẽ Trùm chừa chân ~8%, quái ~20%
+  p.sheetPath = enemy.spriteRef;
+  p.cell = sheet ? 256 : 192;
+  p.rows = sheet ? 6 : 4;
+  p.row = row;
+  p.frame = frame;
+  p.footFrac = sheet ? 0.13 : 34 / (enemy.isMinion || enemy.isSummon ? 136 : 168);
+  p.lunge.x = motion?.x ?? 0;
+  p.lunge.y = motion?.y ?? 0;
+  p.lift = motion?.lift ?? 0;
+  p.alpha = enemy.alive ? 1 : 0.75;
+  p.moving = Boolean(motion && (motion.x || motion.y));
+  p.faint = sheet && !boss ? 0.24 : 0;
+  p.shown = 1;
+  p.missing = sheetMissing(p.sheetPath);
+  // ---- sheet nhiều tư thế
+  const kind: SheetKind = sheet ? 'boss' : 'foe';
+  if (enemy.alive && !leftField(enemy)) {
+    const stood = staggerTrack(enemy, nowMs);
+    const cell = act?.choreo.cell?.(act.time);
+    const scene = cin && !cin.skipped && (cin.kind === 'phase' || (cin.kind === 'intro' && cin.durationMs > 1200)) && cin.uid === enemy.unitUid && nowMs < cin.startedMs + cin.durationMs && hasSheet2(enemy.spriteRef)
+      ? bossCinemaCell(enemy.templateId, cin.kind, cin.phase ?? 1, Math.max(0, Math.min(1, (nowMs - cin.startedMs) / cin.durationMs))) : undefined;
+    if (scene) applyCell(p, enemy.spriteRef, scene, kind);
+    else if (phasing && cin) {
+      if (hasSheet2(enemy.spriteRef)) {
+        const k = Math.floor((nowMs - cin.startedMs) / 150);
+        applyCell(p, enemy.spriteRef, k < 6 ? bossCell('transform', k) : k < 12 ? bossCell('transform2', k - 6) : bossCell('roar', Math.min(5, k - 12)), kind);
+      }
+    } else if (cell) applyCell(p, enemy.spriteRef, cell, kind);
+    else if (motion) { /* giữ hàng cũ */ }
+    else if (enemy.staggerTurns > 0 && hasSheet2(enemy.spriteRef)) {
+      const f = Math.floor(nowMs / 150) % 6;
+      applyCell(p, enemy.spriteRef, sheet ? bossCell('stagger', f) : foeCell('stagger', f), kind);
+    } else if (sheet && nowMs - stood.upAt < 620 && hasSheet2(enemy.spriteRef)) applyCell(p, enemy.spriteRef, bossCell('get_up', (nowMs - stood.upAt) / 104), kind);
+    else if (row === rows.idle && (enemy.phaseIndex ?? 1) >= 3 && hasSheet2(enemy.spriteRef)) {
+      applyCell(p, enemy.spriteRef, sheet ? bossCell('enraged', frame) : foeCell('enraged', frame), kind);
+    }
+  }
+  return p;
+}
+
+/** Anh Hùng đang do người chơi điều khiển (né đòn, Loạn Đả). Trả về true nếu đã đặt tư thế. */
+const spot = { x: 0, z: 0 };
+function controlPose(vis: BattleVisualState, p: UnitPose, hero: CombatantRuntime, nowMs: number): boolean {
+  const run = vis.realtime?.hero.unitUid === hero.unitUid ? vis.realtime : vis.assault?.hero.unitUid === hero.unitUid ? vis.assault : undefined;
+  const base = p.sheetPath;
+  if (!run) {
+    const back = vis.comeback;
+    if (!back || back.uid !== hero.unitUid) return false;
+    const k = (nowMs - back.at) / 300;
+    if (k < 0 || k >= 1) { vis.comeback = undefined; return false; }
+    const left = 1 - k * k * (3 - 2 * k);
+    p.lunge.x = back.x * left;
+    p.lunge.y = back.y * left;
+    p.moving = true;
+    if (Math.hypot(back.x, back.y) > 8) { p.flip = back.x > 0; applyCell(p, base, heroCell('run', Math.floor(nowMs / 70) % 6), 'hero'); }
+    return true;
+  }
+  const { core, frame } = run;
+  let fx = core.x, fz = core.z, air = core.y;
+  let running = core.pose === 'run';
+  if (run.mode === 'assault' && run.sim < 0) {
+    // đếm ngược: lao từ chỗ đứng vào sát địch
+    const k = Math.min(1, Math.max(0, 1 + (run.sim + 260) / 560));
+    const e = k * k * (3 - 2 * k);
+    fieldToWorld(frame, fx, fz, spot);
+    const hx = (p.home.x - BATTLE_CANVAS_W / 2) * WPC, hz = (p.home.y - 240) * WZ;
+    spot.x = hx + (spot.x - hx) * e;
+    spot.z = hz + (spot.z - hz) * e;
+    running = k > 0.02 && k < 0.98;
+    air = 0;
+  } else fieldToWorld(frame, fx, fz, spot);
+  p.lift = (air * JUMP_HEIGHT) / WPC;
+  p.lunge.x = spot.x / WPC + BATTLE_CANVAS_W / 2 - p.home.x;
+  p.lunge.y = spot.z / WZ + 240 - p.home.y - p.lift;
+  p.control = run.mode;
+  const age = core.t - core.poseAt;
+  let cell = running && core.pose !== 'run' ? heroCell('run', Math.floor(nowMs / 76) % 6) : controlCell(core.pose, age, core.t);
+  p.flip = (core.pose === 'run' || core.pose === 'side' || core.pose === 'dash') && core.face < 0;
+  if (run.mode === 'assault') {
+    // luôn quay mặt về phía địch khi ra đòn
+    const left = fx > 0.06;
+    const move = run.moveChoreo;
+    if (run.core.move_) {
+      p.flip = left;
+      const k = run.moveK;
+      const own = move?.cell?.(k);
+      if (own) cell = own;
+      else if (move?.frame) { const f = move.frame(k); cell = { sheet: 'battle', row: f.row, frame: f.frame }; }
+      else cell = heroCell(run.core.move_ === 'light' ? (run.core.moveIdx % 2 ? 'attack_c' : 'attack_b') : 'heavy', k * 6);
+    } else if (!running) p.flip = left;
+  }
+  if (cell) applyCell(p, base, cell, 'hero');
+  else if (!hasSheet2(base)) { p.row = 0; p.frame = Math.floor(nowMs / 135) % 6; }
+  p.moving = core.dashing || (running && run.mode === 'assault' && run.sim < 0);
+  return true;
 }
 
 function heroPose(session: BattleSessionState, vis: BattleVisualState, hero: CombatantRuntime, nowMs: number, index: number, idleFrame6: number, partySize: number): UnitPose {
+  const p = poseFor(vis, hero);
   const anchor = getCombatantScreenAnchor(session, hero);
+  p.home.x = anchor.x; p.home.y = anchor.y;
   const motion = hero.alive ? motionPose(session, vis, hero, nowMs) : undefined;
   const response = vis.response?.targetUids.includes(hero.unitUid) && nowMs - vis.response.at < 350 ? vis.response : undefined;
   let row = 0;
@@ -489,12 +620,15 @@ function heroPose(session: BattleSessionState, vis: BattleVisualState, hero: Com
       lungeY = Math.sin(phase * Math.PI) * 13;
     }
   } else if (motion) {
-    row = vis.motion?.cast ? 2 : 1;
-    frame = motion.frame;
+    // vũ đạo riêng của chiêu chọn khung hình theo giờ đã bẻ cong, để khung dừng cùng lúc với thân
+    const m = vis.motion!;
+    const cf = heroChoreoFrame(m.skillId, warpMotionTime(vis, nowMs, battleOptions.hitStop && !calmMotion()), m.startMs, m.beats);
+    row = cf?.row ?? (m.cast ? 2 : 1);
+    frame = cf?.frame ?? motion.frame;
     lungeX = motion.x;
     lungeY = motion.y;
     lift = motion.lift;
-  } else if (vis.playback?.heroPoseOverrides[hero.unitUid]) {
+  } else if (vis.playback?.heroPoseOverrides[hero.unitUid] && nowMs >= vis.playback.heroPoseOverrides[hero.unitUid].startedMs) {
     const ov = vis.playback.heroPoseOverrides[hero.unitUid];
     row = ov.row;
     const elapsed = Math.max(0, nowMs - ov.startedMs);
@@ -513,42 +647,114 @@ function heroPose(session: BattleSessionState, vis: BattleVisualState, hero: Com
     frame = 0;
   }
   const baseWidth = partySize > 3 ? 138 : 150;
-  const drawW = hero.templateId === 'jung_afterglow' ? Math.round(baseWidth * 1.12) : baseWidth;
-  return {
-    unit: hero, sheetPath: hero.spriteRef ?? `units/heroes/${hero.templateId}-battle.png`, cell: 192, rows: 6, row, frame, drawW, footFrac: 28 / drawW,
-    home: anchor, lunge: { x: lungeX, y: lungeY }, lift, alpha: 1, moving: Boolean(lungeX || lungeY),
-  };
+  p.drawW = hero.templateId === 'jung_afterglow' ? Math.round(baseWidth * 1.12) : baseWidth;
+  p.sheetPath = hero.spriteRef ?? `units/heroes/${hero.templateId}-battle.png`;
+  p.cell = 192;
+  p.rows = 6;
+  p.row = row;
+  p.frame = frame;
+  p.footFrac = 28 / p.drawW;
+  p.lunge.x = lungeX;
+  p.lunge.y = lungeY;
+  p.lift = lift;
+  p.alpha = 1;
+  p.moving = Boolean(lungeX || lungeY);
+  p.shown = vis.roster ? enteringShown(vis.roster, hero.unitUid, nowMs) : 1;
+  p.missing = sheetMissing(p.sheetPath);
+  p.flip = false;
+  p.control = undefined;
+  p.foePose = undefined;
+  p.clones = undefined;
+  p.choreo = undefined;
+  if (!hero.alive) return p;
+  if (controlPose(vis, p, hero, nowMs)) return p;
+  // ---- sheet nhiều tư thế
+  const base = p.sheetPath;
+  if (response) {
+    const age = nowMs - response.at;
+    if (hasSheet2(base)) applyCell(p, base, response.row === 4 ? heroCell('dodge_side', age / 58) : response.landed ? heroCell('parry', age / 58) : heroCell('guard', age / 80), 'hero');
+  } else if (motion) {
+    const m = vis.motion!;
+    const own = heroChoreo.heroChoreoCell(m.skillId, warpMotionTime(vis, nowMs, battleOptions.hitStop && !calmMotion()), m.startMs, m.beats);
+    if (own) applyCell(p, base, own, 'hero');
+  } else {
+    const ov = vis.playback?.heroPoseOverrides[hero.unitUid];
+    const age = ov ? nowMs - ov.startedMs : -1;
+    if (ov && age >= 0) {
+      if (hasSheet2(base)) {
+        if (ov.row === 5) {
+          // trúng đòn nặng: ngã ra rồi lồm cồm dậy
+          if (age < 380) applyCell(p, base, heroCell('hurt_heavy', age / 64), 'hero');
+          else if (age < 980) applyCell(p, base, heroCell('get_up', (age - 380) / 100), 'hero');
+          else applyCell(p, base, { sheet: 'battle', row: 0, frame: idleFrame6 }, 'hero');
+        } else if (vis.playback?.riposteHeroUid === hero.unitUid) applyCell(p, base, age < 360 ? heroCell('attack_b', age / 60) : heroCell('attack_c', (age - 360) / 62), 'hero');
+        else if (ov.row === 3) applyCell(p, base, heroCell('parry', age / 70), 'hero');
+        else if (ov.row === 4) applyCell(p, base, heroCell('dodge_side', age / 70), 'hero');
+      }
+    } else if (row === 0 && hasSheet2(base)) {
+      if (session.state === 'VICTORY') applyCell(p, base, heroCell('victory', Math.floor(nowMs / 140 + index) % 6), 'hero');
+      else if (hero.hp / Math.max(1, hero.maxHp) < 0.25) applyCell(p, base, heroCell('low_hp', frame), 'hero');
+    }
+  }
+  return p;
 }
 
-const ROW = {
-  enemy4: { idle: 0, attack: 1, hurt: 2, dead: 3 },
-  boss: { idle: 0, attack: 1, cast: 2, phase: 3, hurt: 4, dead: 5 },
-};
-
-function motionPose(session: BattleSessionState, vis: BattleVisualState, unit: CombatantRuntime, now: number) {
-  const motion = vis.motion;
-  if (!motion || motion.actorUid !== unit.unitUid) return;
-  const first = motion.startMs + motion.beats[0];
-  const last = motion.startMs + motion.beats[motion.beats.length - 1];
-  if (now > last + 460) return;
-  const target = session.combatants.find((candidate) => motion.targetUids.includes(candidate.unitUid));
-  const home = getCombatantScreenAnchor(session, unit);
-  const other = target ? getCombatantScreenAnchor(session, target) : home;
-  const dx = other.x - home.x;
-  const dy = other.y - home.y;
-  const ratio = motion.melee ? Math.max(0, 1 - (isBossUnit(session, unit) ? 110 : 88) / Math.max(1, Math.hypot(dx, dy))) : 0;
-  const clamp = (n: number) => Math.max(0, Math.min(1, n));
-  const approach = clamp((now - first + 510) / 450);
-  const retreat = clamp((now - last - 80) / 380);
-  const progress = approach * approach * (3 - 2 * approach) * (1 - retreat);
-  const nearest = motion.beats.reduce((current, beat) =>
-    Math.abs(motion.startMs + beat - now) < Math.abs(motion.startMs + current - now) ? beat : current,
-  );
-  const offset = now - (motion.startMs + nearest);
-  const frame = offset < -260 ? 0 : offset < -130 ? 1 : offset < -54 ? 2 : offset < 65 ? 3 : offset < 150 ? 4 : 5;
-  const lift = ratio > 0 ? Math.sin(approach * Math.PI) * 16 : 0;
-  return { x: dx * ratio * progress, y: dy * ratio * progress - lift, lift, frame };
+/** Người vừa bị thay ra: nằm yên chỗ cũ rồi tan dần. */
+function leavingPose(p: UnitPose, shown: number): UnitPose {
+  p.row = 5;
+  p.frame = 5;
+  p.lunge.x = 0;
+  p.lunge.y = 0;
+  p.lift = 0;
+  p.moving = false;
+  p.shown = shown;
+  return p;
 }
+
+function partyUids(session: BattleSessionState): string[] {
+  const out: string[] = [];
+  for (const c of session.combatants) if (c.side === 'party') out.push(c.unitUid);
+  return out;
+}
+
+// ---------------------------------------------------------------- nạp sprite lười
+
+const loading = new Set<string>();
+/** ảnh hỏng → mốc được thử lại */
+const failed = new Map<string, number>();
+const RETRY_MS = 12_000;
+
+/** Nạp sprite nếu chưa có. Ảnh hỏng thì 12 giây mới thử lại, không hỏi máy chủ mỗi khung. */
+function wantSheet(path: string | undefined, now: number): void {
+  if (!path || loading.has(path) || getCachedImage(path) || (failed.get(path) ?? 0) > now) return;
+  loading.add(path);
+  void loadExpeditionImage(path)
+    .then(() => { failed.delete(path); })
+    .catch(() => { failed.set(path, now + RETRY_MS); })
+    .finally(() => { loading.delete(path); });
+}
+
+/** Sheet nhiều tư thế là phần thêm: hỏng thì hai phút sau mới hỏi lại, trong lúc đó dùng sheet cũ. */
+function wantSheet2(base: string | undefined, now: number): void {
+  const path = sheet2Of(base);
+  if (!path || loading.has(path) || getCachedImage(path) || (failed.get(path) ?? 0) > now) return;
+  loading.add(path);
+  void loadExpeditionImage(path)
+    .then(() => { failed.delete(path); })
+    .catch(() => { failed.set(path, now + 120_000); })
+    .finally(() => { loading.delete(path); });
+}
+
+function sheetMissing(path: string | undefined): boolean {
+  return !path || (failed.has(path) && !getCachedImage(path));
+}
+
+// ---------------------------------------------------------------- sự kiện → hình
+
+const MIDFIELD = { x: 400, y: 180 } as const;
+const PHASE_MS = 2700;
+const BREAK_MS = 1000;
+const FINISH_MS = 1700;
 
 export function enqueueEventsIntoVisuals(params: {
   vis: BattleVisualState;
@@ -569,150 +775,265 @@ export function enqueueEventsIntoVisuals(params: {
   const heroPoseOverrides: Record<string, { row: number; startedMs: number }> = {};
   const enemyPoseOverrides: Record<string, { row: number; startedMs: number }> = {};
   const fxTargets: string[] = [];
+  const fxQueue = (vis.fxQueue ??= []);
   let riposteHeroUid: string | undefined;
   let riposteTargetUid: string | undefined;
-  const unitOf = (uid?: string) => session.combatants.find((c) => c.unitUid === uid);
-  const anchorOf = (uid?: string) => {
-    const u = unitOf(uid);
-    return u ? getCombatantScreenAnchor(session, u) : { x: 400, y: 180 };
+  const stood = poseStore.get(vis)?.byUid;
+  // người vừa bị thay ra không còn trong phiên, nhưng số sát thương cuối vẫn phải hiện đúng chỗ họ đứng
+  const unitOf = (uid?: string) => session.combatants.find((c) => c.unitUid === uid) ?? (uid ? stood?.get(uid)?.unit : undefined);
+  const swapped = trackRoster((vis.roster ??= newRoster()), partyUids(session), nowMs);
+  // mỗi đơn vị có hàng chữ nổi riêng để các số không đè nhau mà vẫn nhanh khi đánh lan
+  const lane = new Map<string, number>();
+  let end = nowMs + 320;
+  const slot = (uid: string | undefined, gap: number) => {
+    const key = uid ?? actorUid;
+    const n = lane.get(key) ?? 0;
+    lane.set(key, n + gap);
+    const at = nowMs + n;
+    end = Math.max(end, at);
+    return at;
   };
-  const push = (uid: string | undefined, text: string, color: string, born: number, dy = -68, dur = 1150, big = false) => {
-    const a = anchorOf(uid);
-    vis.popups.push({ id: vis.nextPopupId++, x: a.x, y: a.y + dy, text, color, bornMs: born, durationMs: dur, big });
+  let seq = 0;
+  const push = (uid: string | undefined, text: string, kindOf: PopupKind, born: number, opts: { color?: string; dy?: number; dur?: number; sub?: string; dx?: number; big?: boolean } = {}) => {
+    const u = unitOf(uid);
+    const a = (uid ? stood?.get(uid)?.home : undefined) ?? (u ? getCombatantScreenAnchor(session, u) : MIDFIELD);
+    vis.popups.push({
+      id: vis.nextPopupId++, x: a.x, y: a.y + (opts.dy ?? -68), text, color: opts.color ?? '#ffffff', bornMs: born, durationMs: opts.dur ?? 1150,
+      big: opts.big, kind: kindOf, uid, sub: opts.sub, dx: opts.dx,
+    });
+  };
+  const hurtPose = (u: CombatantRuntime | undefined, at: number) => {
+    if (!u) return;
+    if (u.side === 'party') heroPoseOverrides[u.unitUid] = { row: 5, startedMs: at };
+    else enemyPoseOverrides[u.unitUid] = { row: rowsOf(u).hurt, startedMs: at };
   };
 
   const actor = unitOf(actorUid);
   if (kind === 'player_skill') {
     heroPoseOverrides[actorUid] = { row: skillSlotKind === 'basic' ? 1 : 2, startedMs: nowMs };
   } else if (actor && kind === 'enemy_turn') {
-    const boss = isBossUnit(session, actor);
-    enemyPoseOverrides[actorUid] = { row: boss ? (session.bossMoveCursor % 2 === 0 ? ROW.boss.cast : ROW.boss.attack) : ROW.enemy4.attack, startedMs: nowMs };
+    enemyPoseOverrides[actorUid] = { row: bossSheet(actor) ? (session.bossMoveCursor % 2 === 0 ? ROW.boss.cast : ROW.boss.attack) : ROW.enemy4.attack, startedMs: nowMs };
   }
 
-  let delayIdx = 0;
-  for (const ev of events) {
-    const born = nowMs + delayIdx * 110;
-    const tgt = unitOf(ev.targetUid ?? ev.actorUid);
+  let phase: { uid: string; title: string; at: number; index: number } | undefined;
+  let broke: { uid: string; at: number } | undefined;
 
+  let blocked = false;
+
+  for (const ev of events) {
+    const tgt = unitOf(ev.targetUid ?? ev.actorUid);
+    const tid = tgt?.unitUid;
     if (ev.kind === 'hit') {
-      const aff = ev.affinity === 'weak' ? ' KHẮC!' : ev.affinity === 'resist' ? ' KHÁNG' : '';
-      const label = `${ev.isCrit ? '✦ ' : ''}-${ev.amount ?? 0}${aff}`;
-      const a = anchorOf(ev.targetUid);
-      vis.popups.push({
-        id: vis.nextPopupId++,
-        x: a.x + ((delayIdx % 3) - 1) * 18,
-        y: a.y - 68,
-        text: label,
-        color: ev.grade === 'perfect' ? '#fde047' : ev.affinity === 'weak' ? '#38bdf8' : ev.affinity === 'resist' ? '#94a3b8' : '#f87171',
-        bornMs: born,
-        durationMs: 1150,
-        big: Boolean(ev.isCrit),
-      });
-      if (tgt?.side === 'party') heroPoseOverrides[tgt.unitUid] = { row: 5, startedMs: born };
-      else if (tgt?.side === 'enemy') {
-        enemyPoseOverrides[tgt.unitUid] = { row: isBossUnit(session, tgt) ? ROW.boss.hurt : ROW.enemy4.hurt, startedMs: born };
-        if (!fxTargets.includes(tgt.unitUid)) fxTargets.push(tgt.unitUid);
+      const born = slot(tid, 105);
+      const heroHurt = tgt?.side === 'party';
+      const pk: PopupKind = ev.isCrit ? 'crit' : heroHurt ? 'hurt' : ev.affinity === 'weak' ? 'weak' : ev.affinity === 'resist' ? 'resist' : 'hit';
+      const sub = ev.isCrit ? (ev.affinity === 'weak' ? 'CHÍ MẠNG · KHẮC HỆ' : ev.affinity === 'resist' ? 'CHÍ MẠNG · KHÁNG' : 'CHÍ MẠNG') : ev.affinity === 'weak' ? 'KHẮC HỆ' : ev.affinity === 'resist' ? 'KHÁNG' : ev.grade === 'perfect' && !heroHurt ? 'HOÀN HẢO' : undefined;
+      push(tid, String(ev.amount ?? 0), pk, born, { dx: ((seq++ % 3) - 1) * 20, dur: ev.isCrit ? 1350 : 1150, sub });
+      hurtPose(tgt, born);
+      if (tgt?.side === 'enemy' && !fxTargets.includes(tgt.unitUid)) fxTargets.push(tgt.unitUid);
+      if (ev.isCrit) {
+        vis.shakeUntilMs = Math.max(vis.shakeUntilMs, born + 160);
+        fxQueue.push({ at: born, kind: 'hit', actorUid: ev.actorUid, targetUid: tid, crit: true });
       }
-      if (ev.isCrit) vis.shakeUntilMs = Math.max(vis.shakeUntilMs, born + 160);
-      delayIdx += 1;
     } else if (ev.kind === 'parry') {
-      heroPoseOverrides[ev.actorUid] = { row: 3, startedMs: born };
-      delayIdx += 1;
+      heroPoseOverrides[ev.actorUid] = { row: 3, startedMs: slot(ev.actorUid, 105) };
     } else if (ev.kind === 'parry_counter') {
+      const born = slot(ev.targetUid, 105);
       riposteHeroUid = ev.actorUid;
       riposteTargetUid = ev.targetUid;
       heroPoseOverrides[ev.actorUid] = { row: 3, startedMs: born };
-      push(ev.targetUid, `−${ev.amount ?? 0}`, '#facc15', born, -96, 950, true);
+      push(ev.targetUid, String(ev.amount ?? 0), 'crit', born + 320, { dy: -96, dur: 1150, sub: 'PHẢN ĐÒN' });
+      hurtPose(unitOf(ev.targetUid), born + 320);
+      fxQueue.push({ at: born + 320, kind: 'hit', actorUid: ev.actorUid, targetUid: ev.targetUid, crit: true });
       vis.flashUntilMs = born + 120;
       vis.flashColor = '#fde68a';
-      delayIdx += 1;
     } else if (ev.kind === 'dodge' || ev.kind === 'evade') {
-      heroPoseOverrides[ev.actorUid] = { row: 4, startedMs: born };
-      delayIdx += 1;
-    } else if (ev.kind === 'heal' || ev.kind === 'shield' || ev.kind === 'ap_grant') {
-      push(
-        ev.targetUid,
-        ev.kind === 'heal' ? `+${ev.amount} HP` : ev.kind === 'shield' ? `+${ev.amount} GIÁP` : `+${ev.amount} AP`,
-        ev.kind === 'heal' ? '#4ade80' : ev.kind === 'shield' ? '#93c5fd' : '#fde047',
-        born,
-      );
+      const born = slot(ev.actorUid, 90);
+      if (unitOf(ev.actorUid)?.side === 'party') heroPoseOverrides[ev.actorUid] = { row: 4, startedMs: born };
+      if (ev.kind === 'evade') push(ev.targetUid ?? ev.actorUid, 'Né!', 'label', born, { color: '#bff0ff' });
+    } else if (ev.kind === 'heal') {
+      if (!ev.amount) continue;
+      const born = slot(tid, 80);
+      push(tid, `+${ev.amount}`, 'heal', born);
+      fxQueue.push({ at: born, kind: 'heal', actorUid: ev.actorUid, targetUid: tid });
+    } else if (ev.kind === 'shield') {
+      const born = slot(tid, 80);
+      if (!ev.amount) {
+        // đòn bị chặn hẳn (lớp chắn một đòn)
+        if (kind !== 'enemy_turn' || ev.amount === 0) continue;
+        push(tid, 'Chặn!', 'label', born, { color: '#bfe0ff' });
+        fxQueue.push({ at: born, kind: 'shield', actorUid: ev.actorUid, targetUid: tid });
+        blocked = true;
+        continue;
+      }
+      push(tid, `+${ev.amount}`, 'shield', born, { sub: 'GIÁP' });
+      fxQueue.push({ at: born, kind: 'shield', actorUid: ev.actorUid, targetUid: tid });
+    } else if (ev.kind === 'ap_grant') {
+      if (!ev.amount) continue;
+      push(tid, `${ev.amount > 0 ? '+' : ''}${ev.amount}`, 'ap', slot(tid, 60), { sub: 'AP', dx: 24 });
+    } else if ((ev.kind as string) === 'assault') {
+      // tổng sát thương của Loạn Đả: một số lớn kèm điểm
+      const born = slot(tid, 200);
+      hurtPose(tgt, born);
+      push(tid, `${ev.amount ?? 0}`, 'crit', born, { sub: `LOẠN ĐẢ ${(ev as { score?: number }).score ?? 0}`, dur: 1500, big: true });
+      fxQueue.push({ at: born, kind: 'hit', actorUid: ev.actorUid, targetUid: tid, crit: true });
+      vis.shakeUntilMs = Math.max(vis.shakeUntilMs, born + 260);
     } else if (ev.kind === 'break_stagger') {
-      if (tgt) enemyPoseOverrides[tgt.unitUid] = { row: isBossUnit(session, tgt) ? ROW.boss.hurt : ROW.enemy4.hurt, startedMs: born };
-      push(ev.targetUid, '💥 PHÁ THẾ CHOÁNG!', '#fb923c', born, -114, 1500, true);
+      const born = slot(ev.targetUid, 160);
+      hurtPose(tgt, born);
+      push(ev.targetUid, 'PHÁ THẾ!', 'big', born, { color: '#ffd089', dy: -114, dur: 1500, big: true });
+      fxQueue.push({ at: born, kind: 'break', actorUid: ev.actorUid, targetUid: ev.targetUid });
       vis.shakeUntilMs = Math.max(vis.shakeUntilMs, born + 320);
       vis.flashUntilMs = born + 140;
       vis.flashColor = '#fdba74';
+      if (tgt?.side === 'enemy' && ev.targetUid) broke = { uid: ev.targetUid, at: born };
     } else if (ev.kind === 'boss_phase_shift' && ev.phaseTitleVi) {
-      enemyPoseOverrides[ev.actorUid] = { row: ROW.boss.phase, startedMs: nowMs };
-      vis.phaseBanner = { titleVi: ev.phaseTitleVi, untilMs: nowMs + 2800 };
-      vis.shakeUntilMs = nowMs + 600;
+      const at = slot(ev.actorUid, 0) + 420;
+      phase = { uid: ev.actorUid, title: ev.phaseTitleVi, at, index: unitOf(ev.actorUid)?.phaseIndex ?? 2 };
     } else if (ev.kind === 'status_apply' && ev.statusId) {
       const d = STATUS_DEFS[ev.statusId as StatusId];
-      if (d) push(ev.targetUid, `${d.icon} ${d.nameVi}${(ev.stacks ?? 1) > 1 ? ' ×' + ev.stacks : ''}`, d.color, born + 220, -40, 1000);
+      if (!d) continue;
+      const born = slot(ev.targetUid, 70) + 180;
+      push(ev.targetUid, `${d.nameVi}${(ev.stacks ?? 1) > 1 ? ' ×' + ev.stacks : ''}`, 'status', born, { color: d.color, dy: -40, dur: 1050 });
+      fxQueue.push({ at: born, kind: 'status', actorUid: ev.actorUid, targetUid: ev.targetUid, color: hexOf(d.color) });
     } else if (ev.kind === 'status_tick' && ev.statusId) {
       const d = STATUS_DEFS[ev.statusId as StatusId];
-      push(ev.targetUid, `${d?.icon ?? ''} -${ev.amount ?? 0}`, d?.color ?? '#fb923c', born, -60, 1000);
-      if (tgt?.side === 'party') heroPoseOverrides[tgt.unitUid] = { row: 5, startedMs: born };
-      delayIdx += 1;
+      const born = slot(tid, 105);
+      push(ev.targetUid, String(ev.amount ?? 0), tgt?.side === 'party' ? 'hurt' : 'mech', born, { sub: d?.nameVi, dy: -60 });
+      hurtPose(tgt, born);
+    } else if (ev.kind === 'kit_hit') {
+      const born = slot(tid, 105);
+      push(tid, String(ev.amount ?? 0), tgt?.side === 'party' ? 'hurt' : 'mech', born, { sub: ev.labelVi, dx: ((seq++ % 3) - 1) * 20 });
+      hurtPose(tgt, born);
+    } else if (ev.kind === 'mech_fx') {
+      const fam = fxFamily(ev.fxKey ?? '');
+      if (ev.fxKey === 'negate') blocked = true;
+      const born = slot(tid, ev.labelVi ? 210 : 60);
+      if (ev.labelVi) {
+        const big = fxIsBig(ev.fxKey);
+        push(tid, ev.labelVi, big ? 'big' : 'label', born, { color: fxTextColor(ev.fxKey, unitOf(ev.actorUid)?.element), dy: big ? -120 : -100, dur: big ? 1600 : 1300, big });
+      }
+      if (ev.fxKey) fxQueue.push({ at: born, kind: 'key', key: ev.fxKey, actorUid: ev.actorUid, targetUid: ev.targetUid ?? ev.actorUid });
+      if (fam === 'fury') (vis.auras ??= {})[ev.actorUid] = 0xff4838;
+    } else if (ev.kind === 'summon') {
+      const born = slot(ev.actorUid, 190) + 60;
+      const add = unitOf(ev.targetUid);
+      if (ev.targetUid) markSpawn(session, ev.targetUid, born + 380);
+      if (add?.spriteRef) void loadExpeditionImage(add.spriteRef).catch(() => {});
+      fxQueue.push({ at: born, kind: 'summon', actorUid: ev.actorUid, targetUid: ev.targetUid });
+      push(ev.targetUid, ev.labelVi ?? add?.nameVi ?? 'Viện binh', 'label', born + 520, { color: '#d9f99d', dy: -92, dur: 1300 });
+      end = Math.max(end, born + 700);
     } else if (ev.kind === 'detonate') {
-      push(ev.targetUid, `💥 KÍCH NỔ -${ev.amount ?? 0}`, '#f97316', born + 200, -100, 1300, true);
-      vis.shakeUntilMs = Math.max(vis.shakeUntilMs, born + 300);
-      delayIdx += 1;
+      const born = slot(ev.targetUid, 130) + 160;
+      push(ev.targetUid, String(ev.amount ?? 0), 'break', born, { dy: -100, dur: 1300, sub: 'KÍCH NỔ' });
+      fxQueue.push({ at: born, kind: 'key', key: 'boom.detonate', actorUid: ev.actorUid, targetUid: ev.targetUid });
     } else if (ev.kind === 'freeze') {
-      push(ev.targetUid, '❄ ĐÓNG BĂNG!', '#bae6fd', born + 260, -120, 1400, true);
+      const born = slot(ev.targetUid, 120) + 120;
+      push(ev.targetUid, 'ĐÓNG BĂNG!', 'big', born, { color: '#cdeeff', dy: -120, dur: 1400, big: true });
+      fxQueue.push({ at: born, kind: 'key', key: 'crack.frost', actorUid: ev.actorUid, targetUid: ev.targetUid });
     } else if (ev.kind === 'charging') {
-      push(ev.actorUid, '⚠ ĐANG GỒNG SỨC!', '#fb923c', born, -120, 1500, true);
+      const born = slot(ev.actorUid, 120);
+      push(ev.actorUid, 'ĐANG GỒNG SỨC', 'big', born, { color: '#ffb36a', dy: -120, dur: 1500, big: true });
+      fxQueue.push({ at: born, kind: 'key', key: 'warn.charge', actorUid: ev.actorUid });
     } else if (ev.kind === 'charge_interrupt') {
-      push(ev.targetUid, '✂ NGẮT GỒNG!', '#a7f3d0', born + 240, -132, 1500, true);
+      const born = slot(ev.targetUid, 120) + 160;
+      push(ev.targetUid, 'NGẮT GỒNG!', 'big', born, { color: '#a7f3d0', dy: -132, dur: 1500, big: true });
+      fxQueue.push({ at: born, kind: 'key', key: 'cut.interrupt', actorUid: ev.actorUid, targetUid: ev.targetUid });
     } else if (ev.kind === 'charge_burst') {
-      push(ev.actorUid, `✺ BỘC PHÁT ×${ev.amount ?? 0}${ev.stacks ? ' (ĐẦY!)' : ''}`, '#f0abfc', born, -104, 1300, true);
+      push(ev.actorUid, `BỘC PHÁT ×${ev.amount ?? 0}${ev.stacks ? ' · ĐẦY' : ''}`, 'label', slot(ev.actorUid, 100), { color: '#f3c8ff', dy: -104, dur: 1300 });
     } else if (ev.kind === 'last_stand') {
-      push(ev.actorUid, 'BẤT KHUẤT!', '#fde047', born, -100, 1400, true);
+      const born = slot(ev.actorUid, 120);
+      push(ev.actorUid, 'BẤT KHUẤT!', 'big', born, { color: '#ffe27a', dy: -100, dur: 1400, big: true });
+      fxQueue.push({ at: born, kind: 'key', key: 'full.light', actorUid: ev.actorUid });
     } else if (ev.kind === 'thorns') {
-      push(ev.targetUid, `🌹 -${ev.amount ?? 0}`, '#fb7185', born + 120, -50, 1000);
+      push(ev.targetUid, String(ev.amount ?? 0), 'mech', slot(ev.targetUid, 80) + 100, { sub: 'Gai phản', dy: -50, dur: 1000 });
     } else if (ev.kind === 'cleanse') {
-      push(ev.targetUid, '✧ THANH TẨY', '#e0f2fe', born + 200, -30, 1000);
+      push(ev.targetUid, 'Thanh tẩy', 'label', slot(ev.targetUid, 70) + 160, { color: '#e0f2fe', dy: -30, dur: 1000 });
     } else if (ev.kind === 'dispel') {
-      push(ev.targetUid, '✂ XÓA BUFF', '#e9d5ff', born + 200, -30, 1000);
+      push(ev.targetUid, 'Xoá bùa lợi', 'label', slot(ev.targetUid, 70) + 160, { color: '#e9d5ff', dy: -30, dur: 1000 });
     } else if (ev.kind === 'stagger_skip') {
-      push(ev.actorUid, ev.statusId === 'stun' ? '✸ MẤT LƯỢT' : '… CHOÁNG', '#e2e8f0', born, -90, 1100);
+      push(ev.actorUid, ev.statusId === 'stun' ? 'Mất lượt' : 'Choáng', 'label', slot(ev.actorUid, 100), { color: '#e2e8f0', dy: -90, dur: 1100 });
     }
   }
 
-  const totalDurationMs = Math.max(920, 680 + delayIdx * 130);
+  if (blocked) playExpeditionSfx('guard_block');
+
+  let total = Math.max(920, end - nowMs + 640);
+  if (swapped) {
+    total = Math.max(total, SWAP_MS);
+    const next = session.combatants.find((c) => c.side === 'party');
+    if (next) push(next.unitUid, 'ĐỘI DỰ BỊ VÀO TRẬN', 'big', nowMs + ENTER_DELAY_MS, { color: '#ffe27a', dy: -120, dur: 1500, big: true });
+  }
+  const scenes = battleOptions.scenes && !calmMotion();
+  const won = session.state === 'VICTORY';
+  if (phase && !won) {
+    fxQueue.push({ at: phase.at, kind: 'phase', actorUid: phase.uid, targetUid: phase.uid });
+    vis.shakeUntilMs = phase.at + 600;
+    if (scenes) {
+      const ms = bossCinemaMs(unitOf(phase.uid)?.templateId ?? '', 'phase', phase.index) ?? PHASE_MS;
+      queueCinema(vis, { kind: 'phase', uid: phase.uid, startedMs: phase.at, durationMs: ms, titleVi: phase.title, phase: phase.index });
+      total = Math.max(total, phase.at - nowMs + ms - 60);
+    } else {
+      vis.phaseBanner = { titleVi: phase.title, untilMs: phase.at + 2400 };
+      total = Math.max(total, 1500);
+    }
+  } else if (broke && !won) {
+    if (scenes) {
+      queueCinema(vis, { kind: 'break', uid: broke.uid, startedMs: broke.at + 20, durationMs: BREAK_MS });
+      total = Math.max(total, broke.at - nowMs + BREAK_MS + 60);
+    }
+  }
+  if (won) {
+    const lastFoe = [...session.combatants].reverse().find((c) => isBossUnit(c)) ?? unitOf(fxTargets[fxTargets.length - 1]) ?? session.combatants.find((c) => c.side === 'enemy');
+    if (lastFoe && scenes) {
+      queueCinema(vis, { kind: 'finish', uid: lastFoe.unitUid, startedMs: nowMs + 120, durationMs: FINISH_MS });
+      total = Math.max(total, 120 + FINISH_MS);
+    }
+  } else if (session.state === 'DEFEAT') {
+    const hero = session.combatants.find((c) => c.side === 'party');
+    if (hero) queueCinema(vis, { kind: 'defeat', uid: hero.unitUid, startedMs: nowMs + 200, durationMs: 1300 });
+    total = Math.max(total, 1400);
+  }
+
   vis.playback = {
-    kind,
-    actorUid,
-    vfxKey,
-    heroPoseOverrides,
-    enemyPoseOverrides,
-    fxTargets,
-    riposteHeroUid,
-    riposteTargetUid,
+    kind, actorUid, vfxKey, heroPoseOverrides, enemyPoseOverrides, fxTargets, riposteHeroUid, riposteTargetUid,
     startedMs: nowMs,
-    durationMs: totalDurationMs,
+    durationMs: total,
   };
-  return totalDurationMs;
+  return total;
 }
 
-function drawChargePips(ctx: CanvasRenderingContext2D, u: CombatantRuntime, x: number, y: number): void {
-  const max = u.chargeMax ?? 0;
-  if (!max) return;
-  const cur = u.charge ?? 0;
-  const s = 6;
-  const gap = 3;
-  let cx = x - (max * (s + gap)) / 2;
-  for (let i = 0; i < max; i++) {
-    ctx.save();
-    ctx.translate(cx + s / 2, y + s / 2);
-    ctx.rotate(Math.PI / 4);
-    ctx.fillStyle = i < cur ? (cur >= max ? '#f0abfc' : '#c084fc') : '#2a2540';
-    ctx.fillRect(-s / 2, -s / 2, s, s);
-    ctx.strokeStyle = '#a78bfa';
-    ctx.strokeRect(-s / 2, -s / 2, s, s);
-    ctx.restore();
-    cx += s + gap;
+function hexOf(css: string): number {
+  const m = /^#([0-9a-f]{6})$/i.exec(css);
+  return m ? parseInt(m[1], 16) : 0xffffff;
+}
+
+// ---------------------------------------------------------------- vẽ khung hình
+
+/** Vùng nhìn thấy của canvas 780×360 sau khi phủ kín sân khấu (object-fit: cover). */
+const view = { left: 0, right: BATTLE_CANVAS_W, top: 0, bottom: BATTLE_CANVAS_H, k: 1 };
+let sizedAt = 0;
+
+function fitCanvas(ctx: CanvasRenderingContext2D, now: number): void {
+  const el = ctx.canvas;
+  if (now - sizedAt > 300 || !el.dataset.k) {
+    sizedAt = now;
+    const w = el.clientWidth || BATTLE_CANVAS_W;
+    const h = el.clientHeight || BATTLE_CANVAS_H;
+    const cover = Math.max(w / BATTLE_CANVAS_W, h / BATTLE_CANVAS_H);
+    const k = Math.max(1, Math.min(3, Math.round(cover * Math.min(1.5, window.devicePixelRatio || 1) * 4) / 4));
+    if (el.width !== Math.round(BATTLE_CANVAS_W * k)) {
+      el.width = Math.round(BATTLE_CANVAS_W * k);
+      el.height = Math.round(BATTLE_CANVAS_H * k);
+    }
+    el.dataset.k = String(k);
+    view.k = k;
+    view.left = (BATTLE_CANVAS_W - w / cover) / 2;
+    view.right = BATTLE_CANVAS_W - view.left;
+    view.top = (BATTLE_CANVAS_H - h / cover) / 2;
+    view.bottom = BATTLE_CANVAS_H - view.top;
   }
+  ctx.setTransform(view.k, 0, 0, view.k, 0, 0);
 }
 
 export function renderBattleCanvas(params: {
@@ -723,21 +1044,32 @@ export function renderBattleCanvas(params: {
   hoverTargetUid?: string;
 }): void {
   const { ctx, nowMs, session, vis } = params;
+  fitCanvas(ctx, nowMs);
   ctx.imageSmoothingEnabled = false;
 
   if (vis.playback && nowMs - vis.playback.startedMs >= vis.playback.durationMs) vis.playback = null;
-  vis.popups = vis.popups.filter((p) => nowMs - p.bornMs < p.durationMs);
+  for (let i = vis.popups.length - 1; i >= 0; i--) if (nowMs - vis.popups[i].bornMs >= vis.popups[i].durationMs) vis.popups.splice(i, 1);
   if (vis.phaseBanner && nowMs >= vis.phaseBanner.untilMs) vis.phaseBanner = null;
+  beginBattle(vis, session, nowMs);
+  stepCinema(vis, nowMs);
+  trackPresence(session, nowMs);
+  const mo = vis.motion;
+  if (mo && mo.skillId && mo.ult === undefined) mo.ult = EXPEDITION_SKILLS_BY_ID[mo.skillId]?.slotKind === 'ultimate';
 
-  const view = vis.view3d;
-  if (view) ctx.clearRect(0, 0, BATTLE_CANVAS_W, BATTLE_CANVAS_H);
+  vis.realtime?.update(nowMs);
+  vis.assault?.update(nowMs);
+  if (!vis.roster) trackRoster((vis.roster = newRoster()), partyUids(session), nowMs);
+  const stage = vis.view3d;
+  // chế độ 2D không vẽ hiệu ứng 3D: bỏ lệnh cũ để hàng đợi không phình
+  if (!stage && vis.fxQueue?.length) vis.fxQueue = vis.fxQueue.filter((f) => nowMs - f.at < 1500);
+  ctx.clearRect(0, 0, BATTLE_CANVAS_W, BATTLE_CANVAS_H);
   ctx.save();
-  if (nowMs < vis.shakeUntilMs && !view) {
-    ctx.translate(Math.round((Math.random() - 0.5) * 6), Math.round((Math.random() - 0.5) * 4));
+  if (nowMs < vis.shakeUntilMs && !stage && battleOptions.shake > 0) {
+    ctx.translate(Math.round(Math.sin(nowMs / 23) * 3 * battleOptions.shake), Math.round(Math.sin(nowMs / 17) * 2 * battleOptions.shake));
   }
 
-  // 1. Backdrop + ambient (chế độ 3D: sân khấu three.js tự vẽ nền và sprite, canvas này chỉ còn lớp phủ)
-  if (!view) {
+  // 1. Nền (chế độ 3D: sân khấu three.js tự vẽ nền và sprite, canvas này chỉ còn lớp phủ)
+  if (!stage) {
     const backdrop = getCachedImage(`battle-scenes/${session.mapId}/backdrop.png`);
     const ambient = getCachedImage(`battle-scenes/${session.mapId}/ambient-anim.png`);
     if (backdrop) ctx.drawImage(backdrop, 0, 0, BATTLE_CANVAS_W, BATTLE_CANVAS_H);
@@ -754,244 +1086,283 @@ export function renderBattleCanvas(params: {
   const idleFrame6 = Math.floor(nowMs / 135) % 6;
   const intent = session.enemyIntent && session.enemyIntent.actorUid === session.activeActorUid ? session.enemyIntent : null;
 
-  const enemies = session.combatants.filter((c) => c.side === 'enemy');
-  const drawOrder = [...enemies].sort((a, b) => getCombatantScreenAnchor(session, a).y - getCombatantScreenAnchor(session, b).y);
-  const party = session.combatants.filter((c) => c.side === 'party');
-  const enemyPoses = drawOrder.map((enemy) => enemyPose(session, vis, enemy, nowMs, enemies.indexOf(enemy), idleFrame6));
-  const heroPoses = party.map((hero, i) => heroPose(session, vis, hero, nowMs, i, idleFrame6, party.length));
-  const allPoses = [...enemyPoses, ...heroPoses];
-  if (view) view.frame(nowMs, session, vis, allPoses);
-  const poseOf = (uid: string) => allPoses.find((p) => p.unit.unitUid === uid);
-  /** Vẽ `fn` trong hệ tọa độ quanh đơn vị; ở chế độ 3D, điểm đứng của đơn vị được chiếu theo camera. */
-  const at = (p: UnitPose | undefined, fn: () => void, home = false) => {
-    if (!view || !p) { fn(); return; }
-    const t = view.project(p.unit.unitUid);
-    if (!t) return;
-    ctx.save();
-    ctx.translate(t.x, t.y);
-    ctx.scale(t.s, t.s);
-    ctx.translate(-(p.home.x + (home ? 0 : p.lunge.x)), -(p.home.y + (home ? 0 : p.lunge.y)));
-    fn();
-    ctx.restore();
-  };
-  // khi đang ra đòn, giấu thanh máu / trạng thái trên đầu để khung hình gọn
-  const m0 = vis.motion;
-  const cinematic = Boolean(m0 && nowMs < m0.startMs + m0.beats[m0.beats.length - 1] + 460);
+  let store = poseStore.get(vis);
+  if (!store) poseStore.set(vis, (store = { byUid: new Map(), list: [] }));
+  const poses = store.list;
+  poses.length = 0;
+  let partySize = 0;
+  for (const c of session.combatants) if (c.side === 'party') partySize++;
+  let ei = 0;
+  let pi = 0;
+  for (const c of session.combatants) {
+    if (c.side === 'enemy') {
+      // địch triệu hồi sau: sprite nạp lười
+      wantSheet(c.spriteRef, nowMs);
+      if (stage) wantSheet2(c.spriteRef, nowMs);
+      poses.push(enemyPose(session, vis, c, nowMs, ei++, idleFrame6));
+    } else {
+      const p = heroPose(session, vis, c, nowMs, pi++, idleFrame6, partySize);
+      wantSheet(p.sheetPath, nowMs);
+      if (stage) wantSheet2(c.spriteRef ?? `units/heroes/${c.templateId}-battle.png`, nowMs);
+      poses.push(p);
+    }
+  }
+  if (vis.roster?.left.size) {
+    for (const uid of vis.roster.left.keys()) {
+      const gone = store.byUid.get(uid);
+      const shown = leavingShown(vis.roster, uid, nowMs);
+      if (gone && shown !== undefined) poses.push(leavingPose(gone, shown));
+      else { vis.roster.left.delete(uid); store.byUid.delete(uid); }
+    }
+  }
+  poses.sort(byDepth);
+  if (stage) stage.frame(nowMs, session, vis, poses);
 
-  // 2. Enemies (back to front)
-  for (const p of enemyPoses) {
+  const cinema = vis.cinema;
+  const motionBusy = Boolean(mo && nowMs < mo.startMs + mo.beats[mo.beats.length - 1] + 460);
+  const bare = motionBusy || Boolean(cinema);
+
+  if (!stage) drawFlatUnits(ctx, session, vis, poses, nowMs);
+
+  // 2. Lớp phủ của địch
+  for (const p of poses) {
     const enemy = p.unit;
-    const anchor = { x: p.home.x + p.lunge.x, y: p.home.y + p.lunge.y };
-    const drawW = p.drawW;
-    const motion = p.moving || vis.motion?.actorUid === enemy.unitUid;
-    at(p, () => {
-      if (session.activeActorUid === enemy.unitUid && enemy.alive) {
-        ctx.strokeStyle = '#fb7185';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(anchor.x - 12, anchor.y + 23);
-        ctx.lineTo(anchor.x + 12, anchor.y + 23);
-        ctx.stroke();
-      }
-      if (params.hoverTargetUid === enemy.unitUid && enemy.alive && !cinematic) {
-        ctx.strokeStyle = '#fde047';
-        ctx.setLineDash([5, 4]);
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(anchor.x - 18, anchor.y + 22);
-        ctx.lineTo(anchor.x - 11, anchor.y + 28);
-        ctx.moveTo(anchor.x + 18, anchor.y + 22);
-        ctx.lineTo(anchor.x + 11, anchor.y + 28);
-        ctx.stroke();
-        ctx.setLineDash([]);
-      }
-      if (enemy.aiCharging && enemy.alive) {
-        const pulse = 0.45 + 0.35 * Math.sin(nowMs / 120);
-        ctx.strokeStyle = `rgba(251, 146, 60, ${pulse})`;
-        ctx.lineWidth = 4;
-        ctx.beginPath();
-        ctx.ellipse(anchor.x, anchor.y - drawW * 0.32, drawW * 0.42, drawW * 0.5, 0, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      const sheet = !view && p.sheetPath ? getCachedImage(p.sheetPath) : undefined;
-      if (sheet) {
-        ctx.globalAlpha = p.alpha;
-        ctx.drawImage(sheet, p.frame * p.cell, p.row * p.cell, p.cell, p.cell, anchor.x - drawW / 2, anchor.y - drawW + 34, drawW, drawW);
-        ctx.globalAlpha = 1;
-      }
-      if (motion && vis.motion) {
-        const offset = nearestBeatOffset(vis.motion, nowMs);
-        // lóe sáng báo trước ~0,2 s trước mỗi nhịp đánh: nhìn thấy lóe là chuẩn bị Đỡ
-        if (offset > -240 && offset < -90) {
-          const k = 1 - Math.abs(offset + 165) / 75;
-          drawGlint(ctx, anchor.x - drawW * 0.22, anchor.y - drawW * 0.5, 7 + k * 9, Math.max(0, k));
-        }
-      }
-      if (enemy.alive && enemy.breakShieldActive) {
-        ctx.strokeStyle = 'rgba(125, 211, 252, 0.72)';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.ellipse(anchor.x, anchor.y - 54, 72, 82, 0, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      if (enemy.alive && !cinematic && !isBigEnemy(session, enemy)) drawBattleStatusIcons(ctx, enemy, anchor.x, anchor.y + 23);
-      // quái thường: thanh máu ngay trên đầu (quái to dùng thanh lớn giữa trên của HUD)
-      if (enemy.alive && !cinematic && !isBigEnemy(session, enemy)) {
-        drawHeadBar(ctx, enemy, anchor.x, anchor.y - drawW * 0.74, params.hoverTargetUid === enemy.unitUid, nowMs);
-      }
-    });
+    if (enemy.side !== 'enemy' || !enemy.alive) continue;
+    const pr = presenceOf(session, enemy, nowMs, fadePresence);
+    if (pr.spawn < 0.8) continue;
+    const foot = footOf(stage, p);
+    if (!foot) continue;
+    if (enemy.aiCharging && !motionBusy) drawCharge(ctx, foot.x, foot.y - foot.head * 0.45, foot.head * 0.6, nowMs);
+    if (bare || isBigEnemy(session, enemy) || enemy.untargetable) continue;
+    const targeted = params.hoverTargetUid === enemy.unitUid;
+    const s = Math.max(0.85, Math.min(1.2, foot.s));
+    const top = Math.max(view.top + 46, foot.y - foot.head - 12 * s);
+    ctx.save();
+    ctx.translate(foot.x, top);
+    ctx.scale(s, s);
+    drawHeadBar(ctx, enemy, 0, 0, targeted, nowMs);
+    ctx.restore();
+    if (enemy.statuses?.length) {
+      ctx.save();
+      ctx.translate(foot.x, foot.y + 3);
+      ctx.scale(s * 0.9, s * 0.9);
+      drawBattleStatusIcons(ctx, enemy, 0, 0);
+      ctx.restore();
+    }
   }
 
-  // 3. Party
-  for (const p of heroPoses) {
+  // 3. Lớp phủ của đội
+  for (const p of poses) {
     const hero = p.unit;
-    const anchor = { x: p.home.x + p.lunge.x, y: p.home.y + p.lunge.y };
-    const response = vis.response?.targetUids.includes(hero.unitUid) && nowMs - vis.response.at < 350 ? vis.response : undefined;
-    at(p, () => {
-      if (session.activeActorUid === hero.unitUid && hero.alive) {
-        ctx.strokeStyle = '#fde047';
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.moveTo(anchor.x - 11, anchor.y + 18);
-        ctx.lineTo(anchor.x + 11, anchor.y + 18);
-        ctx.stroke();
-      }
-      if (intent && hero.alive && intent.targetUids.includes(hero.unitUid)) {
-        const bob = Math.sin(nowMs / 140) * 3;
-        ctx.fillStyle = '#fb7185';
-        ctx.beginPath();
-        ctx.moveTo(anchor.x - 9, anchor.y - 150 + bob);
-        ctx.lineTo(anchor.x + 9, anchor.y - 150 + bob);
-        ctx.lineTo(anchor.x, anchor.y - 136 + bob);
-        ctx.closePath();
-        ctx.fill();
-      }
-      const sheet = !view && p.sheetPath ? getCachedImage(p.sheetPath) : undefined;
-      if (sheet) {
-        ctx.drawImage(sheet, p.frame * 192, p.row * 192, 192, 192, anchor.x - p.drawW / 2, anchor.y - p.drawW + 28, p.drawW, p.drawW);
-      }
-      if (response?.row === 3 && response.landed && nowMs - response.at < 130) {
-        ctx.strokeStyle = '#fff0c0';
-        ctx.lineWidth = 2;
-        for (let i = -1; i <= 1; i += 1) {
-          ctx.beginPath();
-          ctx.moveTo(anchor.x + 42, anchor.y - 58);
-          ctx.lineTo(anchor.x + 59, anchor.y - 62 + i * 12);
-          ctx.stroke();
-        }
-      }
-      if (hero.alive && !cinematic) {
-        drawBattleStatusIcons(ctx, hero, anchor.x, anchor.y + 20);
-        if ((hero.charge ?? 0) > 0) drawChargePips(ctx, hero, anchor.x, anchor.y + (hero.statuses?.length ? 46 : 26));
-      }
-      if (hero.alive && hero.shieldHp > 0) drawShield(ctx, anchor.x, anchor.y, hero.shieldHp, nowMs);
-    });
-  }
-
-  // 3b. Vệt chém theo nhịp va chạm của quái.
-  const m = vis.motion;
-  const attacker = m ? session.combatants.find((c) => c.unitUid === m.actorUid) : undefined;
-  if (m && attacker?.side === 'enemy') {
-    const offset = nearestBeatOffset(m, nowMs);
-    if (offset > -30 && offset < 110) {
-      for (const uid of m.targetUids) {
-        const t = session.combatants.find((c) => c.unitUid === uid);
-        if (!t) continue;
-        const a = getCombatantScreenAnchor(session, t);
-        at(poseOf(t.unitUid), () => drawSlash(ctx, a.x, a.y - 66, (offset + 30) / 140, m.melee), true);
-      }
+    if (hero.side !== 'party') continue;
+    const foot = footOf(stage, p);
+    if (!foot) continue;
+    const s = Math.max(0.8, Math.min(1.25, foot.s));
+    if (intent && hero.alive && intent.targetUids.includes(hero.unitUid)) {
+      const bob = Math.sin(nowMs / 170) * 2.4;
+      const y = foot.y - foot.head - 8 + bob;
+      ctx.fillStyle = '#ff6b5a';
+      ctx.strokeStyle = '#1a0605';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(foot.x - 7, y - 11);
+      ctx.lineTo(foot.x + 7, y - 11);
+      ctx.lineTo(foot.x, y);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.fill();
     }
+    if (!hero.alive || cinema || p.shown < 0.9) continue;
+    ctx.save();
+    ctx.translate(foot.x, foot.y);
+    ctx.scale(s, s);
+    if (!bare && hero.statuses?.length) drawBattleStatusIcons(ctx, hero, 0, 8);
+    if (hero.shieldHp > 0) drawShield(ctx, 0, 0, hero.shieldHp, nowMs);
+    ctx.restore();
   }
 
-  // 4. Skill VFX
-  if (vis.playback?.vfxKey) {
-    const castStrip = getCachedImage(`vfx/skills/${vis.playback.vfxKey}-cast.png`);
-    const fxStrip = getCachedImage(`vfx/skills/${vis.playback.vfxKey}-effect.png`);
-    const actor = session.combatants.find((c) => c.unitUid === vis.playback!.actorUid);
-    const progress = (nowMs - vis.playback.startedMs) / vis.playback.durationMs;
-    const vf = Math.min(7, Math.max(0, Math.floor(progress * 8)));
-    if (actor && castStrip && progress < 0.65) {
-      const aPos = getCombatantScreenAnchor(session, actor);
-      at(poseOf(actor.unitUid), () => ctx.drawImage(castStrip, vf * 96, 0, 96, 96, aPos.x - 56, aPos.y - 102, 112, 112), true);
-    }
-    if (fxStrip && progress >= 0.22) {
-      const targets = vis.playback.fxTargets.length
-        ? vis.playback.fxTargets
-        : vis.playback.kind === 'enemy_turn'
-          ? (intent?.targetUids ?? [])
-          : [];
-      for (const uid of targets) {
-        const t = session.combatants.find((c) => c.unitUid === uid);
-        if (!t) continue;
-        const tPos = getCombatantScreenAnchor(session, t);
-        const pb = vis.playback;
-        at(poseOf(t.unitUid), () => {
-          if (pb.kind === 'player_skill') {
-            const [element, style] = pb.vfxKey!.split('_');
-            drawSkillFx(ctx, style, FX_TINT[element] ?? '#f2d896', tPos.x, tPos.y - 64, progress, nowMs, pb.startedMs);
-          }
-          const direction = pb.kind === 'enemy_turn' ? -1 : 1;
-          ctx.save();
-          ctx.translate(tPos.x, tPos.y);
-          ctx.scale(direction, 1);
-          ctx.drawImage(fxStrip, vf * 96, 0, 96, 96, -68, -122, 136, 136);
-          ctx.restore();
-        }, true);
-      }
-    }
-  }
+  drawStrips(ctx, vis, poses, nowMs);
+  if (!cinema) drawHeroFx(ctx, { session, vis, nowMs });
 
-  // 5. Telegraph & phase banners (always above VFX)
-  if (vis.telegraphBanner) {
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
-    ctx.fillRect(150, 44, 480, 48);
-    ctx.strokeStyle = '#fb7185';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(150, 44, 480, 48);
-    ctx.fillStyle = '#fda4af';
-    ctx.font = 'bold 13px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(`⚠ ${vis.telegraphBanner.moveNameVi}`, 390, 63);
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = '11px sans-serif';
-    ctx.fillText(vis.telegraphBanner.detailVi.slice(0, 92), 390, 81);
-  }
-  if (vis.phaseBanner) {
-    ctx.fillStyle = 'rgba(17, 12, 36, 0.9)';
-    ctx.fillRect(110, 138, 560, 54);
-    ctx.strokeStyle = '#facc15';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(110, 138, 560, 54);
-    ctx.fillStyle = '#fde047';
-    ctx.font = 'bold 16px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(`✦ ĐẠI TRÙM CHUYỂN PHA: ${vis.phaseBanner.titleVi.toUpperCase()} ✦`, 390, 170);
-  }
+  // 5. Báo đòn: vòng ngắm trên đất vẽ ở sân 3D (battle-telegraph.ts), bảng tên đòn và cảnh chuyển pha ở HUD (battle-cinema.tsx).
 
-  // 6. Floating numbers
+  // 6. Chữ nổi
+  const calm = calmMotion();
   for (const p of vis.popups) {
-    const age = nowMs - p.bornMs;
-    if (age < 0) continue;
-    const t = Math.min(1, age / p.durationMs);
-    const py = p.y - t * 34;
-    const near = view ? nearestPose(allPoses, p.x, p.y + 68) : undefined;
-    at(near, () => {
-      ctx.globalAlpha = 1 - t * 0.65;
-      ctx.font = p.big ? 'bold 18px sans-serif' : 'bold 14px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = '#09090b';
-      ctx.fillText(p.text, p.x + 2, py + 2);
-      ctx.fillStyle = p.color;
-      ctx.fillText(p.text, p.x, py);
-      ctx.globalAlpha = 1;
-    }, true);
+    if (nowMs < p.bornMs) continue;
+    drawPopupAt(ctx, stage, poses, p, nowMs, calm);
   }
 
   ctx.restore();
-  if (nowMs < vis.flashUntilMs && !view) {
+  if (nowMs < vis.flashUntilMs && !stage) {
     ctx.globalAlpha = 0.25;
     ctx.fillStyle = vis.flashColor;
     ctx.fillRect(0, 0, BATTLE_CANVAS_W, BATTLE_CANVAS_H);
     ctx.globalAlpha = 1;
   }
 }
+
+function byDepth(a: UnitPose, b: UnitPose): number {
+  return a.home.y - b.home.y;
+}
+
+const footOut = { x: 0, y: 0, s: 1, head: 60 };
+function footOf(stage: Battle3DView | undefined, p: UnitPose): typeof footOut | undefined {
+  if (!stage) {
+    footOut.x = p.home.x + p.lunge.x;
+    footOut.y = p.home.y + p.lunge.y;
+    footOut.s = 1;
+    footOut.head = p.drawW * 0.6;
+    return footOut;
+  }
+  const t = stage.project(p.unit.unitUid);
+  if (!t) return undefined;
+  footOut.x = t.x;
+  footOut.y = t.y;
+  footOut.s = t.s;
+  footOut.head = stage.headOffset(p.unit.unitUid);
+  return footOut;
+}
+
+/** Quái đang gồng: ba nét cung xoay quanh thân. */
+function drawCharge(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, now: number): void {
+  ctx.save();
+  ctx.lineWidth = 2;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 3; i++) {
+    const a = now / 520 + (i * Math.PI * 2) / 3;
+    const rr = r * (1.05 - 0.22 * ((now / 900 + i / 3) % 1));
+    ctx.strokeStyle = i ? 'rgba(255, 150, 70, .75)' : 'rgba(255, 226, 150, .9)';
+    ctx.beginPath();
+    ctx.ellipse(x, y, rr, rr * 1.05, 0, a, a + 1.15);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** Dải hình hiệu ứng vẽ sẵn (vfx/skills) của đòn địch. Chiêu Anh Hùng có lớp riêng (hero-fx.ts). */
+function drawStrips(ctx: CanvasRenderingContext2D, vis: BattleVisualState, poses: readonly UnitPose[], nowMs: number): void {
+  const pb = vis.playback;
+  if (!pb?.vfxKey || vis.cinema || pb.kind === 'player_skill') return;
+  const progress = (nowMs - pb.startedMs) / Math.min(1100, pb.durationMs);
+  if (progress > 1) return;
+  const castStrip = getCachedImage(`vfx/skills/${pb.vfxKey}-cast.png`);
+  const fxStrip = getCachedImage(`vfx/skills/${pb.vfxKey}-effect.png`);
+  const vf = Math.min(7, Math.max(0, Math.floor(progress * 8)));
+  const stage = vis.view3d;
+  for (const p of poses) {
+    const uid = p.unit.unitUid;
+    const isActor = uid === pb.actorUid && castStrip && progress < 0.65;
+    const isTarget = fxStrip && progress >= 0.22 && pb.fxTargets.includes(uid);
+    if (!isActor && !isTarget) continue;
+    const foot = footOf(stage, p);
+    if (!foot) continue;
+    ctx.save();
+    ctx.translate(foot.x, foot.y);
+    ctx.scale(foot.s, foot.s);
+    if (isActor && castStrip) ctx.drawImage(castStrip, vf * 96, 0, 96, 96, -56, -102, 112, 112);
+    if (isTarget && fxStrip) {
+      ctx.scale(-1, 1);
+      ctx.drawImage(fxStrip, vf * 96, 0, 96, 96, -68, -122, 136, 136);
+    }
+    ctx.restore();
+  }
+}
+
+function drawPopupAt(ctx: CanvasRenderingContext2D, stage: Battle3DView | undefined, poses: readonly UnitPose[], p: FloatingCombatPopup, nowMs: number, calm: boolean): void {
+  let pose: UnitPose | undefined;
+  if (p.uid) {
+    for (const q of poses) if (q.unit.unitUid === p.uid) { pose = q; break; }
+  } else if (stage) {
+    let best = Infinity;
+    for (const q of poses) {
+      const d = Math.hypot(q.home.x - p.x, (q.home.y - p.y - 72) * 0.6);
+      if (d < best) { best = d; pose = q; }
+    }
+  }
+  const foot = stage && pose ? footOf(stage, pose) : undefined;
+  if (!foot || !pose) {
+    drawPopup(ctx, p, nowMs, calm);
+    return;
+  }
+  // giữ chữ trong vùng nhìn thấy, không đè thanh máu Trùm phía trên
+  const s = Math.max(0.95, Math.min(1.25, foot.s));
+  const lift = (p.y - pose.home.y) / -68;
+  const x = Math.max(view.left + 60, Math.min(view.right - 60, foot.x));
+  const y = Math.max(view.top + 78, Math.min(view.bottom - 36, foot.y - foot.head * Math.min(0.95, 0.55 * lift)));
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(s, s);
+  const ox = p.x;
+  const oy = p.y;
+  p.x = 0;
+  p.y = 0;
+  drawPopup(ctx, p, nowMs, calm);
+  p.x = ox;
+  p.y = oy;
+  ctx.restore();
+}
+
+/** Dáng thay thế khi ảnh nhân vật không tải được: vẫn biết có ai đứng đó. */
+export function drawStandIn(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, foe: boolean): void {
+  const u = Math.max(2, Math.round(w / 34));
+  const cell = (cx: number, cy: number, cw: number, ch: number, color: string) => {
+    ctx.fillStyle = color;
+    ctx.fillRect(Math.round(x + cx * u), Math.round(y - (cy + ch) * u), cw * u, ch * u);
+  };
+  cell(-5, 0, 10, 17, '#0b0a10');
+  cell(-4, 1, 3, 4, foe ? '#4a2430' : '#24364a');
+  cell(1, 1, 3, 4, foe ? '#4a2430' : '#24364a');
+  cell(-4, 5, 8, 6, foe ? '#6b3040' : '#34506b');
+  cell(-3, 11, 6, 5, foe ? '#8a4050' : '#4a6c8c');
+  cell(-2, 13, 1, 1, '#fff3c4');
+  cell(1, 13, 1, 1, '#fff3c4');
+}
+
+/** Bản vẽ 2D dự phòng khi máy không có WebGL. */
+function drawFlatUnits(ctx: CanvasRenderingContext2D, session: BattleSessionState, vis: BattleVisualState, poses: readonly UnitPose[], nowMs: number): void {
+  for (const p of poses) {
+    const u = p.unit;
+    const pr = presenceOf(session, u, nowMs, fadePresence);
+    if (pr.gone >= 1) continue;
+    const x = p.home.x + p.lunge.x;
+    const y = p.home.y + p.lunge.y;
+    ctx.fillStyle = 'rgba(0, 0, 0, .35)';
+    ctx.beginPath();
+    ctx.ellipse(p.home.x + p.lunge.x, p.home.y + p.lunge.y + p.lift, p.drawW * 0.24, p.drawW * 0.07, 0, 0, Math.PI * 2);
+    ctx.fill();
+    if (vis.cameraFocus?.menu && vis.cameraFocus.targetUid === u.unitUid) {
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(x, y, p.drawW * 0.28, p.drawW * 0.09, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    const sheet = p.sheetPath ? getCachedImage(p.sheetPath) : undefined;
+    ctx.globalAlpha = p.alpha * p.shown * (u.untargetable ? 0.3 : 1) * (1 - pr.gone) * pr.spawn * (1 - (p.faint ?? 0));
+    if (!sheet) {
+      if (p.missing) drawStandIn(ctx, x, y, p.drawW, u.side === 'enemy');
+      ctx.globalAlpha = 1;
+      continue;
+    }
+    ctx.drawImage(sheet, p.frame * p.cell, p.row * p.cell, p.cell, p.cell, Math.round(x - p.drawW / 2), Math.round(y - p.drawW * (1 - p.footFrac)), p.drawW, p.drawW);
+    ctx.globalAlpha = 1;
+  }
+  const m = vis.motion;
+  const attacker = m ? session.combatants.find((c) => c.unitUid === m.actorUid) : undefined;
+  if (!m || attacker?.side !== 'enemy') return;
+  const offset = nearestBeatOffset(m, nowMs);
+  for (const p of poses) {
+    if (!m.targetUids.includes(p.unit.unitUid)) continue;
+    if (offset > -30 && offset < 110) drawSlash(ctx, p.home.x, p.home.y - 66, (offset + 30) / 140, m.melee);
+    if (offset < 0 && offset > -420) {
+      ctx.strokeStyle = '#ff8a4c';
+      ctx.lineWidth = 2;
+      const k = 1 + offset / -420;
+      ctx.beginPath();
+      ctx.ellipse(p.home.x, p.home.y, 26 * k, 9 * k, 0, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+}
+
