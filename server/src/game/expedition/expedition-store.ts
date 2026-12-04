@@ -66,6 +66,7 @@ export function createStarterProfile(playerId: string, now = Date.now()): Expedi
       srPityCount: 0,
     },
     summonHistory: [],
+    difficulty: 'story',
     updatedAt: now,
   };
 }
@@ -97,7 +98,9 @@ export class ExpeditionProfileStore {
       const raw = await fs.readFile(filePath, 'utf8');
       const parsed = JSON.parse(raw) as ExpeditionProfile;
       if (parsed && parsed.playerId === playerId && parsed.heroes) {
-        return normalizeProfile(parsed);
+        const profile = normalizeProfile(parsed);
+        profile.difficulty ??= 'story'; // chưa từng chọn thì theo mặc định
+        return profile;
       }
     } catch (err) {
       const code = (err as NodeJS.ErrnoException)?.code;

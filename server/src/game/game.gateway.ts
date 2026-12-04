@@ -40,6 +40,11 @@ import {
   EXP_EVT_TREE_UNLOCK,
   EXP_EVT_TREE_RESET,
   EXP_EVT_STORY_SEEN,
+  EXP_EVT_SURVIVAL,
+  EXP_EVT_QUEST,
+  EXP_EVT_ENTER_ZONE,
+  EXP_EVT_SOLVE_PUZZLE,
+  EXP_EVT_FAST_TRAVEL,
   isValidAvatar,
   type AntsCommand,
   type BansungCommand,
@@ -745,7 +750,7 @@ export class GameGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
   }
 
   @SubscribeMessage(EXP_EVT_UPGRADE_HERO)
-  expUpgradeHero(@ConnectedSocket() c: Socket, @MessageBody() body: { heroId?: unknown; kind?: unknown; skillId?: unknown; skillIds?: unknown; difficulty?: unknown; expectedRank?: unknown }) {
+  expUpgradeHero(@ConnectedSocket() c: Socket, @MessageBody() body: { heroId?: unknown; kind?: unknown; skillId?: unknown; skillIds?: unknown; difficulty?: unknown; custom?: unknown; charmId?: unknown; expectedRank?: unknown }) {
     return this.handle(c, (me) => {
       if (!isWithinJsonByteBudget(body, 2048)) throw new GameError('Yêu cầu nâng cấp không hợp lệ.');
       return this.expedition.upgradeHero(me.playerId, body ?? {});
@@ -853,6 +858,46 @@ export class GameGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
     return this.handle(c, (me) => {
       if (!isWithinJsonByteBudget(body, 1024)) throw new GameError('Dữ liệu cốt truyện không hợp lệ.');
       return this.expedition.markStorySeen(me.playerId, body ?? {});
+    });
+  }
+
+  @SubscribeMessage(EXP_EVT_SURVIVAL)
+  expSurvival(@ConnectedSocket() c: Socket, @MessageBody() body: Record<string, unknown>) {
+    return this.handle(c, (me) => {
+      if (!isWithinJsonByteBudget(body, 2048)) throw new GameError('Dữ liệu sinh tồn không hợp lệ.');
+      return this.expedition.survivalAction(me.playerId, body ?? {});
+    });
+  }
+
+  @SubscribeMessage(EXP_EVT_QUEST)
+  expQuest(@ConnectedSocket() c: Socket, @MessageBody() body: Record<string, unknown>) {
+    return this.handle(c, (me) => {
+      if (!isWithinJsonByteBudget(body, 2048)) throw new GameError('Dữ liệu nhiệm vụ không hợp lệ.');
+      return this.expedition.questAction(me.playerId, body ?? {});
+    });
+  }
+
+  @SubscribeMessage(EXP_EVT_ENTER_ZONE)
+  expEnterZone(@ConnectedSocket() c: Socket, @MessageBody() body: Record<string, unknown>) {
+    return this.handle(c, (me) => {
+      if (!isWithinJsonByteBudget(body, 512)) throw new GameError('Yêu cầu không hợp lệ.');
+      return this.expedition.zoneAction(me.playerId, 'enter', body ?? {});
+    });
+  }
+
+  @SubscribeMessage(EXP_EVT_SOLVE_PUZZLE)
+  expSolvePuzzle(@ConnectedSocket() c: Socket, @MessageBody() body: Record<string, unknown>) {
+    return this.handle(c, (me) => {
+      if (!isWithinJsonByteBudget(body, 4096)) throw new GameError('Lời giải quá dài.');
+      return this.expedition.zoneAction(me.playerId, 'solve', body ?? {});
+    });
+  }
+
+  @SubscribeMessage(EXP_EVT_FAST_TRAVEL)
+  expFastTravel(@ConnectedSocket() c: Socket, @MessageBody() body: Record<string, unknown>) {
+    return this.handle(c, (me) => {
+      if (!isWithinJsonByteBudget(body, 512)) throw new GameError('Yêu cầu không hợp lệ.');
+      return this.expedition.zoneAction(me.playerId, 'travel', body ?? {});
     });
   }
 

@@ -2,6 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { randomInt, randomUUID } from 'crypto';
 import {
   DEFAULT_SUMMON_BANNER,
+  rareBonusOf,
+  recordBestiary,
   EXPEDITION_CHARMS_BY_ID,
   EXPEDITION_STORY_BY_ID,
   EXPEDITION_WILD_PACKS_BY_ID,
@@ -52,10 +54,20 @@ import {
   type RealmMapId,
   type SummonResultItem,
   type TurnActionRecord,
+  applyDifficultyChoice,
+  forgeCharm,
+  questSignal,
+  settleSurvival,
+  storySceneAllowed,
+  type QuestSignal,
+  type QuestUpdate,
 } from '../../../../shared/src';
 import { GameError } from '../game';
 import { ExpeditionRedisService } from './expedition-redis.service';
 import { ExpeditionProfileStore } from './expedition-store';
+import { onSurvivalBattleEnd, onSurvivalRest, runSurvivalAction } from './expedition-survival';
+import { assertBattleHere, enterZone, fastTravel, healZone, onChampionWon, rememberAnchor, requireAnchor, requireChest, respawnAtAnchor, solvePuzzle, type ZoneOutcome } from './expedition-zones';
+import { runQuestAction } from './expedition-quests';
 
 @Injectable()
 export class ExpeditionService {
@@ -84,6 +96,7 @@ export class ExpeditionService {
   async getProfile(playerId: string): Promise<{ profile: ExpeditionProfile; activeBattle: BattleSessionState | null }> {
     const cached = await this.redis.getJson<ExpeditionProfile>(this.profileKey(playerId));
     const profile = normalizeProfile(cached ?? (await this.store.loadOrCreate(playerId)));
+    healZone(profile);
     if (!cached) {
       await this.redis.setJson(this.profileKey(playerId), profile, 1800);
     }
@@ -96,62 +109,89 @@ export class ExpeditionService {
     await this.redis.setJson(this.profileKey(profile.playerId), profile, 1800);
   }
 
-  async reachAnchor(playerId: string, raw: { mapId?: unknown; anchorId?: unknown }): Promise<ExpeditionProfile> {
+  /** Báo cho hệ nhiệm vụ. Trả về các nhiệm vụ vừa nhích để client hiện thông báo. */
+  private signal(profile: ExpeditionProfile, signals: readonly QuestSignal[]): QuestUpdate[] {
+    const now = Date.now();
+    return signals.flatMap((sig) => questSignal(profile, sig, now));
+  }
+
+  async survivalAction(playerId: string, body: Record<string, unknown>) {
+    return this.serializePlayer(playerId, async () => {
+      const { profile, activeBattle } = await this.getProfile(playerId);
+      if (activeBattle) throw new GameError('Hãy kết thúc trận trước.');
+      const rand = () => randomInt(0, 1_000_000) / 1_000_000;
+      const out = runSurvivalAction(profile, body, Date.now(), rand);
+      const updates = this.signal(profile, out.signals ?? []);
+      await this.persistProfile(profile);
+      return { profile, messageVi: out.messageVi, gained: out.gained ?? {}, questUpdates: updates };
+    });
+  }
+
+  async questAction(playerId: string, body: Record<string, unknown>) {
+    return this.serializePlayer(playerId, async () => {
+      const { profile, activeBattle } = await this.getProfile(playerId);
+      if (activeBattle) throw new GameError('Hãy kết thúc trận trước.');
+      const out = runQuestAction(profile, body, Date.now());
+      const updates = [...(out.updates ?? []), ...this.signal(profile, out.signals ?? [])];
+      await this.persistProfile(profile);
+      return { profile, messageVi: out.messageVi, questUpdates: updates };
+    });
+  }
+
+  /** Qua cổng, giải câu đố, đi nhanh. Luật nằm ở expedition-zones.ts. */
+  async zoneAction(playerId: string, action: 'enter' | 'solve' | 'travel', body: unknown) {
+    return this.serializePlayer(playerId, async () => {
+      const { profile, activeBattle } = await this.getProfile(playerId);
+      if (activeBattle) throw new GameError('Hãy kết thúc trận trước.');
+      const out: ZoneOutcome = { enter: enterZone, solve: solvePuzzle, travel: fastTravel }[action](profile, body);
+      const questUpdates = this.signal(profile, out.signals);
+      await this.persistProfile(profile);
+      return { profile, messageVi: out.messageVi, reward: out.reward, first: out.first, questUpdates };
+    });
+  }
+
+  async reachAnchor(playerId: string, raw: { mapId?: unknown; anchorId?: unknown }): Promise<ExpeditionProfile & { questUpdates?: QuestUpdate[] }> {
     return this.serializePlayer(playerId, async () => {
       const mapId = String(raw?.mapId ?? '') as RealmMapId;
       const anchorId = String(raw?.anchorId ?? '');
-      const realm = EXPEDITION_REALMS_BY_ID[mapId];
-      if (!realm) throw new GameError('Bản đồ không tồn tại.');
-      const anchor = realm.restAnchors.find((a) => a.anchorId === anchorId);
-      if (!anchor) throw new GameError('Cờ Trạm Nghỉ không hợp lệ.');
-
       const { profile, activeBattle } = await this.getProfile(playerId);
       if (activeBattle || profile.currentMapId !== mapId) {
         throw new GameError('Chỉ có thể nghỉ ở vùng hiện tại và ngoài trận.');
       }
-
-      // Verify any gatekeeper lying strictly before this anchor X coordinate on the map is cleared
-      for (const gkId of realm.gatekeeperIds) {
-        const gk = EXPEDITION_GATEKEEPERS_BY_ID[gkId];
-        if (gk && gk.x < anchor.x && !profile.clearedGatekeepers.includes(gkId)) {
-          throw new GameError(`Cần đánh bại ${gk.nameVi} trước khi kích hoạt trạm nghỉ này.`);
-        }
-      }
+      const anchor = requireAnchor(profile, anchorId);
+      rememberAnchor(profile, anchorId);
 
       profile.currentMapId = mapId;
       profile.lastRestAnchorId = anchor.anchorId;
       profile.pos = { x: anchor.x, y: anchor.y };
       // nghỉ ở lửa trại: mọi quái đã hạ (trừ Đại Trùm) hồi sinh, vật phẩm trận được nạp lại
       applyBonfireRest(profile, anchor.anchorId);
+      onSurvivalRest(profile, Date.now());
+      const questUpdates = this.signal(profile, [{ kind: 'rest', anchorId: anchor.anchorId }]);
       await this.persistProfile(profile);
-      return profile;
+      return { ...profile, questUpdates };
     });
   }
 
-  async openChest(playerId: string, raw: { mapId?: unknown; chestId?: unknown }): Promise<ExpeditionProfile> {
+  async openChest(playerId: string, raw: { mapId?: unknown; chestId?: unknown }): Promise<ExpeditionProfile & { questUpdates?: QuestUpdate[] }> {
     return this.serializePlayer(playerId, async () => {
       const mapId = String(raw?.mapId ?? '') as RealmMapId;
       const chestId = String(raw?.chestId ?? '');
-      const realm = EXPEDITION_REALMS_BY_ID[mapId];
-      const chest = realm?.chests.find((c) => c.chestId === chestId);
-      if (!realm || !chest) throw new GameError('Rương báu không hợp lệ.');
-
       const { profile, activeBattle } = await this.getProfile(playerId);
       if (activeBattle || profile.currentMapId !== mapId) throw new GameError('Chỉ có thể mở rương ở vùng hiện tại và ngoài trận.');
-      if (realm.gatekeeperIds.some((id) => EXPEDITION_GATEKEEPERS_BY_ID[id].x < chest.x && !profile.clearedGatekeepers.includes(id))) {
-        throw new GameError('Cần đánh bại Quái Gác Cổng trên đường đến rương.');
-      }
+      const chest = requireChest(profile, chestId);
       if (profile.openedChests.includes(chestId)) return profile;
 
       profile.openedChests.push(chestId);
       profile.astralSeal += chest.astralSealReward;
       profile.expCrystal += chest.expCrystalReward;
+      const questUpdates = this.signal(profile, [{ kind: 'chest', chestId }]);
       await this.persistProfile(profile);
-      return profile;
+      return { ...profile, questUpdates };
     });
   }
 
-  async warpRealm(playerId: string, raw: { fromMapId?: unknown; toMapId?: unknown }): Promise<ExpeditionProfile> {
+  async warpRealm(playerId: string, raw: { fromMapId?: unknown; toMapId?: unknown }): Promise<ExpeditionProfile & { questUpdates?: QuestUpdate[] }> {
     return this.serializePlayer(playerId, async () => {
       const fromMapId = String(raw?.fromMapId ?? '') as RealmMapId;
       const toMapId = String(raw?.toMapId ?? '') as RealmMapId;
@@ -160,7 +200,7 @@ export class ExpeditionService {
       if (!fromRealm || !toRealm) throw new GameError('Cổng dịch chuyển vùng không hợp lệ.');
 
       const { profile, activeBattle } = await this.getProfile(playerId);
-      if (activeBattle || profile.currentMapId !== fromMapId) throw new GameError('Hãy dùng cổng của vùng hiện tại sau khi kết thúc trận.');
+      if (activeBattle || profile.currentMapId !== fromMapId || profile.currentZoneId) throw new GameError('Hãy dùng cổng của vùng hiện tại sau khi kết thúc trận.');
       const exit = fromRealm.exitPortal;
       if (exit?.toMapId === toMapId) {
         if (!profile.clearedBosses.includes(exit.requiresBossId)) {
@@ -174,10 +214,12 @@ export class ExpeditionService {
       }
 
       profile.currentMapId = toMapId;
+      delete profile.currentZoneId;
       profile.pos = { ...toRealm.spawn };
       profile.lastRestAnchorId = toRealm.restAnchors[0].anchorId;
+      const questUpdates = this.signal(profile, [{ kind: 'enter', mapId: toMapId }]);
       await this.persistProfile(profile);
-      return profile;
+      return { ...profile, questUpdates };
     });
   }
 
@@ -220,6 +262,10 @@ export class ExpeditionService {
         }
       }
 
+      assertBattleHere(profile, encounterKind, targetId);
+
+      // tính no / ấm / sức tới đúng lúc này, để trận không dùng số cũ
+      settleSurvival(profile, Date.now());
       const battleSeed = randomInt(1, 0x7fffffff);
       const session = createBattleSession({
         battleId: randomUUID(),
@@ -276,6 +322,7 @@ export class ExpeditionService {
       let levelUps: LevelUpReport[] = [];
       let charms: CharmGain[] = [];
       let materials: Record<string, number> = {};
+      const extraSignals: QuestSignal[] = [];
       const realmOrder = EXPEDITION_REALMS_BY_ID[active.mapId]?.order ?? 1;
       const rand = () => randomInt(0, 1_000_000) / 1_000_000;
       profile.supplies = { ...verified.finalSession.supplies };
@@ -283,14 +330,25 @@ export class ExpeditionService {
       if (verified.outcome === 'victory') {
         const reward = active.encounterKind === 'boss' ? 'revive' : rand() < .35 ? 'spark' : 'tonic';
         profile.supplies[reward] = Math.min(30, (profile.supplies[reward] ?? 0) + 1);
-        const minionsKilled = verified.finalSession.combatants.filter((c) => c.side === 'enemy' && c.isMinion && !c.alive).length;
+        // quái gọi thêm giữa trận hoặc đã bỏ chạy (mech.gone) không tính là bị hạ, để không cày thưởng được
+        const minionsKilled = verified.finalSession.combatants.filter((c) => c.side === 'enemy' && c.isMinion && !c.isSummon && !c.alive && c.mech?.gone !== true).length;
         if (active.encounterKind === 'wild') {
           const w = EXP_BALANCE.wild;
           const n = Math.max(1, minionsKilled);
           expReward = Math.round(n * (w.expPerEnemyBase + w.expPerEnemyPerRealm * realmOrder));
+          // quái hiếm (Golden Hare): thưởng thêm Ấn Tinh Tú và EXP
+          const rare = rareBonusOf(verified.finalSession);
+          sealReward += rare.seal;
+          expReward += Math.round(rare.expEnemies * (w.expPerEnemyBase + w.expPerEnemyPerRealm * realmOrder));
           profile.expCrystal += n * w.crystalPerEnemy;
           profile.wildWins = (profile.wildWins ?? 0) + 1;
           profile.defeatedSinceRest = [...new Set([...(profile.defeatedSinceRest ?? []), active.targetId])];
+          const champion = onChampionWon(profile, active.targetId);
+          if (champion) {
+            firstClear = champion.signals.length > 0;
+            sealReward += champion.seal;
+            extraSignals.push(...champion.signals);
+          }
         } else if (active.encounterKind === 'gatekeeper') {
           const gk = EXPEDITION_GATEKEEPERS_BY_ID[active.targetId];
           if (gk) {
@@ -346,14 +404,18 @@ export class ExpeditionService {
         for (const [id, n] of Object.entries(materials)) profile.materials[id] = (profile.materials[id] ?? 0) + n;
       } else {
         // Safe respawn at last RestAnchor (>= 6 tiles away from all Gatekeepers)
-        const realm = EXPEDITION_REALMS_BY_ID[profile.currentMapId] ?? EXPEDITION_REALMS_BY_ID['01-dawn-meadow'];
-        const anchor =
-          realm.restAnchors.find((a) => a.anchorId === profile.lastRestAnchorId) ?? realm.restAnchors[0];
-        profile.pos = { x: anchor.x, y: anchor.y };
-        profile.lastRestAnchorId = anchor.anchorId;
+        respawnAtAnchor(profile);
       }
 
+      onSurvivalBattleEnd(profile, Date.now(), verified.outcome === 'victory');
+      // Sổ Quái Vật: chỉ máy chủ ghi, từ phiên đã phát lại (không lấy số từ client)
+      recordBestiary(profile, verified.finalSession);
+      const questUpdates = verified.outcome !== 'victory' ? [] : this.signal(profile, [{
+        kind: 'defeat', encounterKind: active.encounterKind, targetId: active.targetId, mapId: active.mapId,
+        unitIds: verified.finalSession.combatants.filter((c) => c.side === 'enemy' && !c.isSummon && !c.alive && c.mech?.gone !== true).map((c) => c.templateId),
+      }, ...extraSignals]);
       const receipt: BattleReceipt = {
+        questUpdates,
         battleId: active.battleId,
         outcome: verified.outcome,
         firstClear,
@@ -661,7 +723,7 @@ export class ExpeditionService {
 
   async upgradeHero(
     playerId: string,
-    raw: { heroId?: unknown; kind?: unknown; skillId?: unknown; skillIds?: unknown; difficulty?: unknown; expectedRank?: unknown },
+    raw: { heroId?: unknown; kind?: unknown; skillId?: unknown; skillIds?: unknown; difficulty?: unknown; custom?: unknown; charmId?: unknown; expectedRank?: unknown },
   ): Promise<ExpeditionProfile> {
     return this.serializePlayer(playerId, async () => {
       const heroId = String(raw?.heroId ?? '');
@@ -691,9 +753,13 @@ export class ExpeditionService {
         if (equipped.length !== requested.length) throw new GameError('Danh sách có kỹ năng trùng hoặc chưa mở.');
         hero.equippedSkillIds = equipped;
       } else if (kind === 'difficulty') {
-        const difficulty = raw.difficulty;
-        if (difficulty !== 'story' && difficulty !== 'standard' && difficulty !== 'hard') throw new GameError('Độ khó không hợp lệ.');
-        profile.difficulty = difficulty;
+        await this.assertNotInBattle(playerId);
+        const problem = applyDifficultyChoice(profile, { difficulty: raw.difficulty, custom: raw.custom });
+        if (problem) throw new GameError(problem);
+      } else if (kind === 'charm_forge') {
+        await this.assertNotInBattle(playerId);
+        const stop = forgeCharm(profile, String(raw.charmId ?? ''));
+        if (stop) throw new GameError(stop);
       } else if (kind === 'skill') {
         const skillId = String(raw?.skillId ?? '');
         if (!def.skillIds.includes(skillId) && !heroCombatSkillIds(def).includes(skillId)) throw new GameError('Kỹ năng không thuộc Anh Hùng này.');
@@ -814,6 +880,9 @@ export class ExpeditionService {
         }
         if (trigger.kind === 'post_boss' && !profile.clearedBosses.includes(trigger.bossId)) {
           throw new GameError('Hãy hạ Đại Trùm để mở cảnh.');
+        }
+        if (['after_gk', 'zone', 'pre_champion', 'after_champion', 'lit', 'ending'].includes(trigger.kind) && !storySceneAllowed(profile, scene)) {
+          throw new GameError('Cảnh này chưa mở.');
         }
         profile.storySeen.push(sceneId);
         await this.persistProfile(profile);
