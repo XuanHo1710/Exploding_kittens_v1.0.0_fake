@@ -1,0 +1,29 @@
+{
+  "cell": 64,
+  "columns": 8,
+  "rows": 3,
+  "positions": {
+    "lunge": [0, 0],
+    "combo": [1, 0],
+    "leap": [2, 0],
+    "feint": [3, 0],
+    "spin": [4, 0],
+    "dash": [5, 0],
+    "projectile": [6, 0],
+    "barrage": [7, 0],
+    "slam": [0, 1],
+    "burrow": [1, 1],
+    "spit": [2, 1],
+    "roar": [3, 1],
+    "charge": [4, 1],
+    "grab": [5, 1],
+    "summon": [6, 1],
+    "special": [7, 1],
+    "special_aoe": [0, 2],
+    "unknown": [1, 2],
+    "block": [2, 2],
+    "dodge": [3, 2],
+    "counter": [4, 2],
+    "jump": [5, 2]
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "cell": 64,
+  "columns": 9,
+  "rows": 1,
+  "positions": {
+    "armored": [0, 0],
+    "enraged": [1, 0],
+    "splitter": [2, 0],
+    "volatile": [3, 0],
+    "regen": [4, 0],
+    "thorny": [5, 0],
+    "swift": [6, 0],
+    "leader": [7, 0],
+    "vampiric": [8, 0]
+  }
+}
